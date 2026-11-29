@@ -3,6 +3,11 @@
 What changed in each release, for people updating MasterCompiler (MC) and for agents reading the setup guide.
 Download any release from https://github.com/kraudy/MasterCompiler/releases.
 
+## v0.3.50
+
+- Windows: a download `dest` through a symbolic link that leads out of the project is refused, as on Linux and
+  macOS (the check now follows links on every system).
+
 ## v0.3.49
 
 - `run_command` takes `ignoreErrors: ["CPF2105"]`, like `MONMSG`: when every escape message the command ended with

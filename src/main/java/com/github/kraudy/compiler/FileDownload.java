@@ -202,7 +202,7 @@ final class FileDownload {
     if (args.hasNonNull("name")) throw new IllegalArgumentException("Give 'name' (a file in .mc/results/) or 'dest' (a path), not both");
     String given = args.get("dest").asText("").trim();
     if (given.isEmpty() || given.indexOf('\0') >= 0) throw new IllegalArgumentException("'dest' is a path in the project folder, e.g. out/app.savf");
-    Path root = project.getCanonicalFile().toPath();
+    Path root = real(project);
     File dest = new File(given).isAbsolute() ? new File(given) : new File(project, given);
     if (dest.isDirectory() || given.endsWith("/") || given.endsWith("\\")) dest = new File(dest, checkName(defaultName));
     Path normal = dest.getAbsoluteFile().toPath().normalize();
@@ -211,9 +211,9 @@ final class FileDownload {
     /* the nearest folder that exists, symbolic links followed: the file must land below the project there too */
     File existing = normal.toFile().getParentFile();
     while (existing != null && !existing.exists()) existing = existing.getParentFile();
-    Path real = existing != null ? existing.getCanonicalFile().toPath() : null;
+    Path real = existing != null ? real(existing) : null;
     if (within == null || normal.equals(within) || real == null || !real.startsWith(root)
-        || dest.exists() && !dest.getCanonicalFile().toPath().startsWith(root)) {
+        || dest.exists() && !real(dest).startsWith(root)) {
       throw new IllegalArgumentException("'dest' must be inside the project folder " + project.getAbsolutePath() + ": " + given);
     }
     for (Path part : within.relativize(normal)) if (part.toString().equalsIgnoreCase(".git")) gitRefused(given);
@@ -234,7 +234,7 @@ final class FileDownload {
 
     File folder = target.getParentFile();
     if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("Cannot create " + folder);
-    if (!folder.getCanonicalFile().toPath().startsWith(project.getCanonicalFile().toPath())) {
+    if (!real(folder).startsWith(real(project))) {
       throw new IOException(folder + " leads out of the project: nothing is written there");
     }
     boolean replaced = target.exists();
@@ -255,20 +255,25 @@ final class FileDownload {
     result.put("bytes", target.length());
     result.put("sha256", FileUpload.sha256(target));
     result.put("modified", new Timestamp(remote[1] * 1000L).toString().replaceAll("\\.0$", ""));
-    Path real = target.getCanonicalFile().toPath();
-    result.put("file", project.getCanonicalFile().toPath().relativize(real).toString().replace('\\', '/'));
+    Path real = real(target);
+    result.put("file", real(project).relativize(real).toString().replace('\\', '/'));
     result.put("localPath", real.toString());
     if (replaced) result.put("replaced", true);
     result.put("note", "Byte for byte: no CCSID conversion (an EBCDIC file stays EBCDIC)");
     return result;
   }
 
+  /* The path with every symbolic link followed (getCanonicalFile does not follow them on Windows) */
+  private static Path real(File file) throws IOException {
+    return file.toPath().toAbsolutePath().toRealPath();
+  }
+
   /* <project>/.mc/results, created if needed; refused when a symbolic link leads it out of the project */
   static File resultsFolder(File project) throws IOException {
     File results = new File(project, ".mc/results");
     if (!results.isDirectory() && !results.mkdirs()) throw new IOException("Cannot create " + results);
-    File real = results.getCanonicalFile();
-    if (!real.toPath().startsWith(project.getCanonicalFile().toPath())) {
+    File real = real(results).toFile();
+    if (!real.toPath().startsWith(real(project))) {
       throw new IOException(results + " leads out of the project (to " + real + "): nothing is written there");
     }
     return real;
