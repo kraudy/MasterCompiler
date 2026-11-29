@@ -84,7 +84,7 @@ public class ArgParser {
     SINCE         (null, "since",        Kind.VALUE, "Only build targets whose sources changed since this git ref, plus dependents"),
     PUSH          (null, "push",         Kind.VALUE, "Upload the local git repo's sources to this IFS directory and build from there"),
     KEEP_GOING    ("k", "keep-going", Kind.FLAG,  "After a failed target, keep building everything that does not depend on it"),
-    MCP           (null, "mcp",          Kind.FLAG,  "Run as an MCP server on stdio (tools: build, plan, impact, clean, find_source, import_source, joblog)"),
+    MCP           (null, "mcp",          Kind.FLAG,  "Run as an MCP server on stdio. Its capabilities tool says what MC does for a need, without a connection (--tool capabilities --args-json '{\"need\":\"...\"}'); every tool: {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"} through --rpc --script -"),
     NO_MIGRATE    (null, "no-migrate",   Kind.FLAG,  "Disable automatic source migration"),
     TARGET        (null, "target",       Kind.VALUE, "Build only these targets of the spec (no dependents): NAME or NAME.TYPE, comma-separated, e.g. DUMPSTATIC.SRVPGM"),
     CALL          (null, "call",         Kind.VALUE, "Run a program in one job with --libl / --curlib and print its parameters, messages and spooled output: LIB/PGM or PGM"),
@@ -93,7 +93,7 @@ public class ArgParser {
     SQL           (null, "sql",          Kind.VALUE, "Run one read-only SELECT / VALUES / WITH query and print the rows (tab-separated; --json <file> writes them as JSON; --max-rows, --libl, --curlib)"),
     FETCH         (null, "fetch",        Kind.VALUE, "Copy an IFS stream file to this PC: /path/file on the IBM i; -o <file or folder> (default: the current folder). Repeat --fetch with -o <folder> to copy several files in one run"),
     JSON          (null, "json",         Kind.VALUE, "Write a JSON build report (status, commands, joblog, compile errors) to this path; - writes it to stdout (then logs and the --sql / --call table go to stderr)"),
-    TOOL          (null, "tool",         Kind.VALUE, "Call this MCP tool (status, sql, plan, build, spool, run_command, screen_open, ...) and print its result as one JSON line; repeat for several calls over one IBM i connection (implies --batch --rpc; with --ssh over SSH)"),
+    TOOL          (null, "tool",         Kind.VALUE, "Call this MCP tool (capabilities: what MC does for a need; status, sql, plan, build, spool, run_command, download_object, screen_open, ...) and print its result as one JSON line; repeat for several calls over one IBM i connection (implies --batch --rpc; with --ssh over SSH)"),
     ARGS_JSON     (null, "args-json",    Kind.VALUE, "With --tool: the arguments of the --tool before it, a JSON object, e.g. '{\"statement\":\"VALUES 1\"}'"),
     ARGS_FILE     (null, "args-file",    Kind.VALUE, "With --tool: the arguments of the --tool before it, read from this JSON file (- for stdin)"),
     SCRIPT        (null, "script",       Kind.VALUE, "Run the JSON-RPC requests in this file (- for stdin; NDJSON or pretty-printed JSON) over one connection and exit (implies --batch; a method may name a tool, as with --tool)"),
@@ -145,6 +145,11 @@ public class ArgParser {
 
   private static final Map<String, Option> SHORT_OPTIONS;
   private static final Map<String, Option> LONG_OPTIONS;
+
+  /* Whether --name is an option (capabilities.yaml's CLI examples are checked against it) */
+  static boolean isOption(String longName) {
+    return LONG_OPTIONS.containsKey(longName);
+  }
 
   static {
     Map<String, Option> shorts = new HashMap<String, Option>();

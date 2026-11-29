@@ -3,6 +3,24 @@
 What changed in each release, for people updating MasterCompiler (MC) and for agents reading the setup guide.
 Download any release from https://github.com/kraudy/MasterCompiler/releases.
 
+## v0.3.52
+
+- A model can see what MC already does. A new `capabilities` tool takes a need in plain words (English or Spanish)
+  and answers with the tool and its arguments (their own descriptions), an example, the CLI option or spec key, and
+  whether MC covers it: `full`, `partial` (with its limits, e.g. comparing whole libraries) or `none` (e.g.
+  promoting into production). Without `need` it lists the whole index. It is listed first and answers at once, with
+  no connection and no project, also on a `--read-only` server and over `--ssh` (answered on the PC). From a shell:
+  `--tool capabilities --args-json '{"need":"..."}'`.
+- The MCP instructions now open with what MC does and the rule to ask `capabilities` before saying MC cannot do
+  something, and end with an index of every capability, one line per area. Clients that show only tool names still
+  get it.
+- One catalog (`capabilities.yaml` in the jar) holds this and the skill's new "What MC already does" table. Tests
+  check it against the real tools, arguments and options, require every tool to be in it, and check that 25 needs,
+  worded as people ask, find the right entry.
+- `--help`: `--mcp` no longer lists 7 of the tools; it points to `capabilities` and to listing every tool without a
+  connection (`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` through `--rpc --script -`). The `mastercompiler`
+  skill's description now covers MC's tools as well as builds.
+
 ## v0.3.51
 
 - `download_file` and `download_object` can write outside the project folder: a `dest` there (or one a symbolic

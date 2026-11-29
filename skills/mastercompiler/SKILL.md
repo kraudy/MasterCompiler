@@ -4,10 +4,15 @@ description: >-
   Build IBM i objects with MasterCompiler (MC): YAML build specs, --scan to
   generate a dependency-ordered spec, --dry-run plans, --diff incremental
   builds, and --json build reports with file/line compile errors for an
-  edit-compile-fix loop. Use when compiling RPG/SQLRPGLE/CL/DDS/SQL/BND sources
-  on IBM i, writing or fixing an MC spec, or reading an MC report. Triggers:
-  MasterCompiler, MC, build spec, tobi.yaml, mc-base.yaml, CRTBNDRPG,
-  CRTRPGMOD, CRTSRVPGM, EVFEVENT, compile errors, RNF, incremental build.
+  edit-compile-fix loop; and work with an IBM i through MC's MCP tools: Db2
+  queries, CL commands in MC's job, IFS files, members and save files between
+  the PC and the IBM i, program calls and debugging, test rows from another
+  IBM i, 5250 screens, and --rpc --batch scripts. Use when compiling
+  RPG/SQLRPGLE/CL/DDS/SQL/BND sources on IBM i, writing or fixing an MC spec,
+  reading an MC report, using MC's tools, or before proposing a new MC
+  feature. Triggers: MasterCompiler, MC, build spec, tobi.yaml, mc-base.yaml,
+  CRTBNDRPG, CRTRPGMOD, CRTSRVPGM, EVFEVENT, compile errors, RNF, incremental
+  build, MC capabilities, MC tool, run_command, download_object, call_program.
 ---
 
 # MasterCompiler (MC)
@@ -16,6 +21,61 @@ MC compiles IBM i objects from a YAML spec, in the order the spec lists them. It
 runs the real IBM i compilers (CRT* commands through `QCMDEXC`), so a green MC
 build is a real build. For shell access to the IBM i itself see the
 `ibm-i-pase` skill in this repo.
+
+<!-- capabilities:start: generated from src/main/resources/capabilities.yaml -->
+## What MC already does
+
+Before proposing a new MC feature or scripting around MC, look here or call the `capabilities` tool with the
+need in plain words (it needs no connection, also `--tool capabilities --args-json '{"need":"..."}'`):
+it answers with the tool, its arguments, an example and whether MC covers the need fully, partly or not.
+
+| Area | Need | How |
+|---|---|---|
+| Build | compile what changed and its dependents | `build` (since, files, targets, wait); CLI `--project . --since HEAD --json report.json` |
+| Build | compile errors at file:line:column, also in copybooks | `build` (minSeverity); CLI `--json report.json` |
+| Build | what would compile, in order, with which commands | `plan` (since, files, targets); CLI `--dry-run` |
+| Build | what depends on an object or copybook | `impact` (object, deployedOnly) |
+| Build | follow a long build; what the job does; stop it | `build_status` (buildId, wait); `whats_running`; `cancel` |
+| Build | RPGUnit tests on every build, results as JSON | `build`; spec `after hook of the test target: Cmd: RUCALLTST TSTPGM(*CURLIB/TESTPGM1)` |
+| Build | CL before or after a target or the build, with MONMSG-like ignore | `build` (globalHooks); spec `before / after / success / failure: - Cmd: DLTF FILE(*CURLIB/WORK)  ignore: [CPF2105]  timeout: 300` |
+| Build | keep MC's programs and tools off production libraries | CLI `--protected-libs PRODLIB (or MC_PROTECTED_LIBS)`; spec `protectedLibs: [PRODLIB]` |
+| Build | refuse to replace objects this project did not build | `build` (noOverwrite); CLI `--no-overwrite` |
+| Build | build over SSH from a laptop or CI | CLI `--remote --project . (or --push /home/USER1/repo)` |
+| Build | delete this project's objects (a preview first) | `clean` (confirm, formerTargets) |
+| Build | what a session added, then delete only that | `inventory` (library, ifs, save); `clean` |
+| Build | whole libraries side by side | `inventory` (library); `compare`; `sql`. Partly: No library-to-library diff in one call: inventory lists one library of the build system at a time, sql reads a read-only connection's OBJECT_STATISTICS, and compare checks one object on both systems. |
+| Sources and specs | generate a dependency-ordered spec from the sources | CLI `--scan . --generate-only -o build.yaml` |
+| Sources and specs | convert a TOBi / Bob project | CLI `--from-tobi .` |
+| Sources and specs | bring source members from the IBM i into the repository | `import_source` (objects, members, into); CLI `--import LIB/SRCPF -o repo` |
+| Sources and specs | where an object was compiled from | `find_source` (objects, connection) |
+| Sources and specs | edit source members on the IBM i in place | not in MC: Sources live in the repository; import_source brings members there. DDS and OPM targets compile from a member MC writes from the repository (build's replaceMembers). |
+| Db2 and objects | read-only Db2 query; the whole result as csv, json, md or inserts | `sql` (statement, format, maxRows, set, connection); CLI `--sql "VALUES 1"` |
+| Db2 and objects | which library holds an object, and authority to it | `find_object` (name, type) |
+| Db2 and objects | who exports a procedure (binder errors) | `find_export` (symbol, serviceProgram) |
+| Db2 and objects | the same object here and on another system | `compare` (object, connection) |
+| Db2 and objects | an object's timestamps on a read-only server, for compare | `object_info` (object) |
+| Db2 and objects | a table's rows, typed, from a read-only server for copy_rows | `export_rows` (from) |
+| Files | an IFS file or a source member to this PC | `download_file` (path, member, toCcsid, dest); CLI `--fetch /home/USER1/file -o out/` |
+| Files | objects in a save file, to this PC | `download_object` (object, objects, type, dataCompression, dest); CLI `--download MYLIB/ORD100 -o out` |
+| Files | a file or an archive to an IFS folder | `upload_file` (file, to, extract, confirm); spec `uploadFolders: [/home/USER1/app]` |
+| Files | restore a save file on the IBM i | `upload_file`; `run_command`. Partly: In steps: upload_file the .savf into an uploadFolders folder, then run_command CPYFRMSTMF into a save file and RSTOBJ (not into a protectedLibs library). |
+| Commands and programs | one CL command in MC's job, MONMSG-like ignoreErrors | `run_command` (command, ignoreErrors, confirm) |
+| Commands and programs | run a program with parameters; rows it changed | `call_program` (program, parameters, checkRows, confirm); CLI `--call LIB/PGM --call-params '[...]'` |
+| Commands and programs | stop at source lines and read variables | `debug_program` (program, breakpoints, variables) |
+| Commands and programs | spooled files (listings, RPGUNIT, QPJOBLOG) | `spool` (file, job, list) |
+| Commands and programs | the server job's recent messages | `joblog` |
+| Test data and other systems | read another IBM i (production) read only | `sql` (connection); CLI `--mcp --read-only --libl PRODLIB`; spec `connections.readOnly` |
+| Test data and other systems | real rows from another system into the development library | `copy_rows` (connection, from, where, set, to, confirm) |
+| Test data and other systems | rows as INSERT statements for a test's setUp | `sql` (format, set, table) |
+| 5250 screens | a green-screen session to run and check display programs | `screen_open` (confirm, record); `screen`; `screen_send`; `screen_close` |
+| Server and scripts | version, user, libraries, connections and sign-ons | `status` |
+| Server and scripts | open or switch the repository | `open_project` (path, sync) |
+| Server and scripts | scripts and pipelines over one connection, exit codes | CLI `--rpc --batch --script steps.ndjson (--tool NAME --args-json '{...}', --confirm, --fail-fast, --socket)` |
+| Server and scripts | fewer sign-ons; a limit on them | CLI `--single-connection --max-sign-ons 4` |
+| Server and scripts | explain and test the connection | CLI `--doctor` |
+| Server and scripts | set up a client (VS Code, Claude Code, Codex) and skills | CLI `--setup-vscode --project . (or --install-skills --agent claude)` |
+| Server and scripts | promote or deploy into a production library | not in MC: MC never writes into a protectedLibs library. In steps, outside those: download_object, upload_file and RSTOBJ (run_command); otherwise the shop's change management tool. |
+<!-- capabilities:end -->
 
 ## Where MC runs
 

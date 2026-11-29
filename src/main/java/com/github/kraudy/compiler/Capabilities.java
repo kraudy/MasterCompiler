@@ -1,0 +1,314 @@
+package com.github.kraudy.compiler;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.text.Normalizer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+
+/*
+ * What MasterCompiler already does, by need (capabilities.yaml): the capabilities tool's answers, the MCP
+ * instructions' opening and index, and SKILL.md's "What MC already does". A need in plain words is matched against
+ * each entry's needs (and the tools' own descriptions), without a connection: a model asks before it says MC lacks
+ * something or writes a workaround.
+ */
+final class Capabilities {
+
+  static final class Area {
+    public String name;
+    public String summary;
+    public List<Entry> entries;
+  }
+
+  static final class Entry {
+    public String id;
+    public String what;
+    public List<String> needs = Collections.emptyList();
+    public String tool;
+    public List<String> args = Collections.emptyList();
+    public List<String> requires = Collections.emptyList();  // the args that are the capability: without them it is not here
+    public List<String> see = Collections.emptyList();
+    public JsonNode example;
+    public String cli;
+    public String spec;
+    public String coverage = "full";
+    public String limits;
+    @JsonIgnore Area area;
+    @JsonIgnore Set<String> needWords;  // its needs, what and id
+    @JsonIgnore List<Set<String>> phrases;  // each need's words, and what's
+    @JsonIgnore Set<String> nameWords;  // its tools, arguments, CLI options and spec keys
+  }
+
+  static final class Catalog {
+    public List<Area> areas;
+  }
+
+  static final Set<String> COVERAGE = new HashSet<String>(Arrays.asList("full", "partial", "none"));
+  static final int MAX_MATCHES = 3;
+  static final int MIN_SCORE = 3;  // one word of a need, or two of the tools' names
+  static final String SKILL_START = "<!-- capabilities:start: generated from src/main/resources/capabilities.yaml -->";
+  static final String SKILL_END = "<!-- capabilities:end -->";
+
+  /* Words that say nothing about the need, English and Spanish */
+  private static final Set<String> STOP = new HashSet<String>(Arrays.asList(("a an the to of in on for with and or is it "
+      + "my i we want way be by from as into how can do does this that there what which when it's me use using get make "
+      + "un una el la los las de del en con por para y o que como mi quiero hacer se al lo es").split(" ")));
+
+  private static volatile Capabilities loaded;
+
+  final List<Area> areas;
+
+  private Capabilities(List<Area> areas) {
+    this.areas = areas;
+    for (Area area : areas) {
+      for (Entry e : area.entries) {
+        e.area = area;
+        e.needWords = words(String.join(" ", e.needs) + " " + e.what + " " + e.id);
+        e.phrases = new ArrayList<Set<String>>();
+        for (String need : e.needs) e.phrases.add(words(need));
+        e.phrases.add(words(e.what));
+        List<String> names = new ArrayList<String>(e.args);
+        names.addAll(e.see);
+        names.add(e.tool == null ? "" : e.tool);
+        names.add(e.cli == null ? "" : e.cli);
+        names.add(e.spec == null ? "" : e.spec);
+        e.nameWords = words(String.join(" ", names));
+      }
+    }
+  }
+
+  /* The catalog in the jar, read once */
+  static Capabilities load() {
+    if (loaded == null) {
+      try (InputStream in = Capabilities.class.getResourceAsStream("/capabilities.yaml")) {
+        loaded = new Capabilities(new ObjectMapper(new YAMLFactory()).readValue(in, Catalog.class).areas);
+      } catch (IOException e) {
+        throw new UncheckedIOException("capabilities.yaml is not readable", e);
+      }
+    }
+    return loaded;
+  }
+
+  /* A text's words, accents off, lower case, cut to a stem: plurals and verb forms meet */
+  static Set<String> words(String text) {
+    Set<String> words = new LinkedHashSet<String>();
+    String plain = Normalizer.normalize(text, Normalizer.Form.NFD).replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT);
+    for (String word : plain.split("[^a-z0-9*]+")) {
+      if (word.length() < 2 || STOP.contains(word)) continue;
+      if (word.length() > 3 && word.endsWith("s")) word = word.substring(0, word.length() - 1);
+      words.add(word.length() > 5 ? word.substring(0, 5) : word);
+    }
+    return words;
+  }
+
+  /* Each tool's words: its name, description and its arguments' names and descriptions */
+  private static Map<String, Set<String>> toolWords(JsonNode tools) {
+    Map<String, Set<String>> words = new HashMap<String, Set<String>>();
+    for (JsonNode tool : tools) {
+      StringBuilder text = new StringBuilder(tool.path("name").asText()).append(' ').append(tool.path("description").asText());
+      tool.path("inputSchema").path("properties").fields().forEachRemaining(p ->
+          text.append(' ').append(p.getKey()).append(' ').append(p.getValue().path("description").asText()));
+      words.put(tool.path("name").asText(), words(text.toString()));
+    }
+    return words;
+  }
+
+  /*
+   * How well an entry answers a need: 3 a word of its needs, 2 of its names, 1 of its tool's description; and 2 more
+   * for each word of the need that one of its needs also has beyond the first (words asked together beat words
+   * found apart)
+   */
+  private static int score(Entry e, Set<String> need, Map<String, Set<String>> toolWords) {
+    Set<String> described = e.tool == null || !toolWords.containsKey(e.tool) ? Collections.<String>emptySet() : toolWords.get(e.tool);
+    int score = 0;
+    for (String word : need) score += e.needWords.contains(word) ? 3 : e.nameWords.contains(word) ? 2 : described.contains(word) ? 1 : 0;
+    int together = 0;
+    for (Set<String> phrase : e.phrases) {
+      int shared = 0;
+      for (String word : need) if (phrase.contains(word)) shared++;
+      together = Math.max(together, shared);
+    }
+    return score + 2 * Math.max(0, together - 1);
+  }
+
+  /*
+   * The capabilities tool's answer: for a need, the entries that answer it best (up to MAX_MATCHES, those at least
+   * half as good as the best), with the arguments' descriptions from 'tools' (the server's tools/list) and whether
+   * the tool is here; no need: the whole index
+   */
+  ObjectNode answer(String need, JsonNode tools, boolean withCli, ObjectMapper mapper) {
+    ObjectNode answer = mapper.createObjectNode();
+    Map<String, JsonNode> here = schemas(tools);
+    if (need == null || need.trim().isEmpty()) {
+      answer.put("version", MasterCompiler.version());
+      ArrayNode list = answer.putArray("areas");
+      for (Area area : areas) {
+        ObjectNode a = list.addObject().put("area", area.name);
+        ArrayNode entries = a.putArray("entries");
+        for (Entry e : area.entries) {
+          ObjectNode o = entries.addObject().put("id", e.id).put("what", e.what).put("how", how(e, here));
+          if (!e.coverage.equals("full")) o.put("coverage", e.coverage);
+          if (!available(e, here, withCli)) o.put("availableHere", false);
+        }
+      }
+      answer.put("next", "Call capabilities with a need, in plain words, for the tool, its arguments and an example");
+      return answer;
+    }
+    answer.put("need", need.trim());
+    Set<String> words = words(need);
+    Map<String, Set<String>> toolWords = toolWords(tools);
+    List<Entry> ranked = new ArrayList<Entry>();
+    Map<Entry, Integer> scores = new HashMap<Entry, Integer>();
+    for (Area area : areas) {
+      for (Entry e : area.entries) {
+        scores.put(e, score(e, words, toolWords));
+        ranked.add(e);
+      }
+    }
+    ranked.sort((x, y) -> scores.get(y) - scores.get(x));  // stable: the catalog's order between equals
+    int best = ranked.isEmpty() ? 0 : scores.get(ranked.get(0));
+    ArrayNode matches = answer.putArray("matches");
+    for (Entry e : ranked) {
+      int score = scores.get(e);
+      if (matches.size() == MAX_MATCHES || score < MIN_SCORE || score * 2 < best) break;
+      matches.add(describe(e, here, withCli, mapper));
+    }
+    if (matches.size() == 0) {
+      answer.put("note", "No catalogued capability matched these words. That does not mean MC lacks it: do not say MC "
+          + "does or does not do it yet. Reword the need (other words, the CL command or object type), or call "
+          + "capabilities without need for the whole index and read the tools' descriptions.");
+    } else {
+      answer.put("note", "coverage is the found capability's: full (MC does it), partial (some of it, or in steps: see "
+          + "limits), none (MC does not: say so); a need of several parts may need more than one. Whether a call "
+          + "previews first is in its tool's description: clean, call_program, debug_program, run_command, copy_rows, "
+          + "upload_file, screen_open, cancel and a download outside the project need confirm: true after the user "
+          + "agreed; build compiles at once.");
+    }
+    return answer;
+  }
+
+  /* Each tool's argument schemas (inputSchema.properties), by name */
+  static Map<String, JsonNode> schemas(JsonNode tools) {
+    Map<String, JsonNode> schemas = new HashMap<String, JsonNode>();
+    for (JsonNode tool : tools) schemas.put(tool.path("name").asText(), tool.path("inputSchema").path("properties"));
+    return schemas;
+  }
+
+  /* Whether a client of this server can do it: its tool here with the arguments it requires, or (withCli) CLI and spec */
+  static boolean available(Entry e, Map<String, JsonNode> here, boolean withCli) {
+    if (e.tool == null) return withCli;
+    if (!here.containsKey(e.tool)) return false;
+    for (String arg : e.requires) if (!here.get(e.tool).has(arg)) return false;
+    return true;
+  }
+
+  /* The entry's arguments this server's tool has (all of them when the tool is not here) */
+  private static List<String> args(Entry e, Map<String, JsonNode> here) {
+    JsonNode props = e.tool == null ? null : here.get(e.tool);
+    if (props == null) return e.args;
+    List<String> args = new ArrayList<String>();
+    for (String arg : e.args) if (props.has(arg)) args.add(arg);
+    return args;
+  }
+
+  private static ObjectNode describe(Entry e, Map<String, JsonNode> here, boolean withCli, ObjectMapper mapper) {
+    ObjectNode o = mapper.createObjectNode();
+    o.put("id", e.id).put("area", e.area.name).put("what", e.what).put("coverage", e.coverage);
+    if (!available(e, here, withCli)) o.put("availableHere", false);
+    if (e.tool != null) {
+      o.put("tool", e.tool);
+      JsonNode props = here.get(e.tool);
+      List<String> names = args(e, here);
+      if (!names.isEmpty()) {
+        ObjectNode args = o.putObject("args");
+        for (String arg : names) args.put(arg, props == null ? "" : props.path(arg).path("description").asText(""));
+      }
+    }
+    if (!e.see.isEmpty()) o.set("see", mapper.valueToTree(e.see));
+    if (e.example != null) o.set("example", e.example);
+    if (e.cli != null) o.put("cli", e.cli);
+    if (e.spec != null) o.put("spec", e.spec);
+    if (e.limits != null) o.put("limits", e.limits);
+    return o;
+  }
+
+  /* An entry in a few words: its tool and the arguments it has here, else its CLI options, else its spec keys */
+  static String how(Entry e, Map<String, JsonNode> here) {
+    List<String> args = args(e, here);
+    if (e.tool != null) return e.tool + (args.isEmpty() ? "" : " (" + String.join(", ", args) + ")");
+    return e.cli != null ? e.cli : e.spec != null ? e.spec : "";
+  }
+
+  /*
+   * The instructions' opening, on its own enough to know what MC is for and how to find the rest: each area with its
+   * own tools that are here (a tool named once, in its first area)
+   */
+  String opening(JsonNode toolList) {
+    Map<String, JsonNode> here = schemas(toolList);
+    List<String> parts = new ArrayList<String>();
+    Set<String> named = new HashSet<String>();
+    for (Area area : areas) {
+      Set<String> tools = new LinkedHashSet<String>();
+      for (Entry e : area.entries) {
+        if (e.coverage.equals("full") && e.tool != null && available(e, here, false) && named.add(e.tool)) tools.add(e.tool);
+      }
+      if (!tools.isEmpty()) parts.add(area.summary + " (" + String.join(", ", tools) + ")");
+    }
+    return "MasterCompiler (MC) works with an IBM i from this repository. Before saying MC cannot do something, or "
+        + "scripting around it, call capabilities with the need: it answers without a connection, with the tool, its "
+        + "arguments, an example and whether MC covers it. MC does: " + String.join("; ", parts) + ".";
+  }
+
+  /* One line per area: what each entry does and how, for the entries a client here can use (no 'none') */
+  String index(JsonNode toolList, boolean withCli) {
+    Map<String, JsonNode> here = schemas(toolList);
+    StringBuilder index = new StringBuilder();
+    for (Area area : areas) {
+      List<String> items = new ArrayList<String>();
+      for (Entry e : area.entries) {
+        if (e.coverage.equals("none") || !available(e, here, withCli)) continue;
+        items.add(e.what + ": " + how(e, here) + (e.coverage.equals("partial") ? " (partly)" : ""));
+      }
+      if (!items.isEmpty()) index.append("- ").append(area.name).append(": ").append(String.join("; ", items)).append('\n');
+    }
+    return index.toString();
+  }
+
+  /* SKILL.md's section, between SKILL_START and SKILL_END */
+  String skillSection() {
+    StringBuilder md = new StringBuilder(SKILL_START).append("\n## What MC already does\n\n")
+        .append("Before proposing a new MC feature or scripting around MC, look here or call the `capabilities` tool with the\n")
+        .append("need in plain words (it needs no connection, also `--tool capabilities --args-json '{\"need\":\"...\"}'`):\n")
+        .append("it answers with the tool, its arguments, an example and whether MC covers the need fully, partly or not.\n\n")
+        .append("| Area | Need | How |\n|---|---|---|\n");
+    for (Area area : areas) {
+      for (Entry e : area.entries) {
+        List<String> how = new ArrayList<String>();
+        if (e.tool != null) how.add("`" + e.tool + "`" + (e.args.isEmpty() ? "" : " (" + String.join(", ", e.args) + ")"));
+        for (String see : e.see) how.add("`" + see + "`");
+        if (e.cli != null) how.add("CLI `" + e.cli + "`");
+        if (e.spec != null) how.add("spec `" + e.spec + "`");
+        String cell = e.coverage.equals("none") ? "not in MC: " + e.limits : String.join("; ", how)
+            + (e.coverage.equals("partial") ? ". Partly: " + e.limits : "");
+        md.append("| ").append(area.name).append(" | ").append(e.what).append(" | ").append(cell.replace("|", "\\|")).append(" |\n");
+      }
+    }
+    return md.append(SKILL_END).toString();
+  }
+}

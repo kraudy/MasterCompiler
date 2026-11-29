@@ -1,0 +1,292 @@
+# What MasterCompiler already does, by need. The capabilities tool answers from here, and the MCP instructions'
+# index and SKILL.md's "What MC already does" are generated from it (CapabilitiesTest keeps SKILL.md the same).
+# An entry: id, what (a few words, for the index), needs (how people ask, English and Spanish), tool and args (names
+# of the MCP tool's schema: their descriptions come from it), requires (those args without which it is not that
+# capability: a server whose tool lacks them does not offer it), see (other tools that go with it), example (arguments,
+# checked against the schema), cli (options, checked against ArgParser), spec (keys of the YAML spec), coverage
+# (full, partial: some of it or in steps, none: MC does not do it, say so), limits.
+areas:
+  - name: Build
+    summary: compile
+    entries:
+      - id: build
+        what: compile what changed and its dependents
+        needs: [compile, build changed sources, incremental build, rebuild dependents, build since a git ref, compilar, compilar cambios]
+        tool: build
+        args: [since, files, targets, wait]
+        example: {since: "HEAD"}
+        cli: "--project . --since HEAD --json report.json"
+      - id: compile-errors
+        what: compile errors at file:line:column, also in copybooks
+        needs: [compile errors, line numbers, diagnostics, inline compiler diagnostics, error list, EVFEVENT, RNF messages, build report, errores de compilacion, json report]
+        tool: build
+        args: [minSeverity]
+        cli: "--json report.json"
+        limits: "In the report: targets[].errors (file, line, column, id, severity, message) and targets[].error, the first one in a line; a --rpc error message carries it. SQLRPGLE errors are mapped back through both precompilers to the source or copybook line."
+      - id: plan
+        what: what would compile, in order, with which commands
+        needs: [dry run, preview the build, what will compile, build order, simular compilacion]
+        tool: plan
+        args: [since, files, targets]
+        cli: "--dry-run"
+      - id: impact
+        what: what depends on an object or copybook
+        needs: [dependents, who uses this, where used, cross reference, rebuild after change, dependencias, impacto de un cambio]
+        tool: impact
+        args: [object, deployedOnly]
+        example: {object: "ART300.MODULE"}
+      - id: follow-build
+        what: follow a long build; what the job does; stop it
+        needs: [long build, build still running, progress, stuck job, msgw, lock wait, stop the build, cancel build, compilacion colgada]
+        tool: build_status
+        args: [buildId, wait]
+        see: [whats_running, cancel]
+      - id: tests
+        what: RPGUnit tests on every build, results as JSON
+        needs: [unit tests, rpgunit, run tests, test results, failed assertions, pruebas unitarias]
+        tool: build
+        spec: "after hook of the test target: Cmd: RUCALLTST TSTPGM(*CURLIB/TESTPGM1)"
+        limits: "The report's tests lists each run (outcome, assertions, failed: test, at, expected, actual); spool reads the RPGUNIT file when only counts came back."
+      - id: hooks
+        what: CL before or after a target or the build, with MONMSG-like ignore
+        needs: [pre build command, post build step, hook, monmsg in the build, ignore CPF2105 in a hook, run a command before compile, timeout for a hook]
+        spec: "before / after / success / failure: - Cmd: DLTF FILE(*CURLIB/WORK)  ignore: [CPF2105]  timeout: 300"
+        tool: build
+        args: [globalHooks]
+      - id: protect
+        what: keep MC's programs and tools off production libraries
+        needs: [production data, protect libraries, protected libs, safety, do not write production, librerias de produccion]
+        spec: "protectedLibs: [PRODLIB]"
+        cli: "--protected-libs PRODLIB (or MC_PROTECTED_LIBS)"
+        limits: "A build fails a target whose RPG or COBOL program can write a file that resolves to one (F-specs, embedded SQL; not overrides or dynamic SQL). run_command refuses a command naming one (and all but display commands while none is set), call_program a program that can write there, copy_rows never writes there. Hooks run CL as written: their effects are not checked."
+      - id: no-overwrite
+        what: refuse to replace objects this project did not build
+        needs: [do not overwrite, someone else's object, replace objects safely, no sobrescribir]
+        tool: build
+        args: [noOverwrite]
+        cli: "--no-overwrite"
+      - id: remote-build
+        what: build over SSH from a laptop or CI
+        needs: [ci pipeline, github actions, build over ssh, from a laptop, remote build, no host servers]
+        cli: "--remote --project . (or --push /home/USER1/repo)"
+      - id: clean
+        what: delete this project's objects (a preview first)
+        needs: [delete objects, remove the demo, clean up library, borrar objetos]
+        tool: clean
+        args: [confirm, formerTargets]
+      - id: session-clean
+        what: what a session added, then delete only that
+        needs: [snapshot library, what changed in the library, leftovers, undo session, inventory, list library objects, que quedo en la libreria]
+        tool: inventory
+        args: [library, ifs, save]
+        see: [clean]
+        example: {save: "before"}
+        limits: "clean with since: the inventory's name previews and deletes what is new since it."
+      - id: compare-libraries
+        what: whole libraries side by side
+        needs: [compare two libraries, diff libraries, library differences, comparar librerias]
+        coverage: partial
+        tool: inventory
+        args: [library]
+        see: [compare, sql]
+        limits: "No library-to-library diff in one call: inventory lists one library of the build system at a time, sql reads a read-only connection's OBJECT_STATISTICS, and compare checks one object on both systems."
+
+  - name: Sources and specs
+    summary: specs and sources
+    entries:
+      - id: scan
+        what: generate a dependency-ordered spec from the sources
+        needs: [generate yaml, create a build spec, scan the repository, dependency order, generar spec]
+        cli: "--scan . --generate-only -o build.yaml"
+      - id: tobi
+        what: convert a TOBi / Bob project
+        needs: [tobi, bob, rules.mk, migrate from bob]
+        cli: "--from-tobi ."
+      - id: import-sources
+        what: bring source members from the IBM i into the repository
+        needs: [import sources, source members to git, export members, download source code, traer fuentes]
+        tool: import_source
+        args: [objects, members, into]
+        cli: "--import LIB/SRCPF -o repo"
+      - id: find-source
+        what: where an object was compiled from
+        needs: [source of a program, which member, compiled from, external programs, donde esta el fuente]
+        tool: find_source
+        args: [objects, connection]
+        example: {objects: ["CUSTSRV *SRVPGM"]}
+      - id: edit-members
+        what: edit source members on the IBM i in place
+        needs: [edit member, change source member on the ibm i, seu]
+        coverage: none
+        tool: import_source
+        limits: "Sources live in the repository; import_source brings members there. DDS and OPM targets compile from a member MC writes from the repository (build's replaceMembers)."
+
+  - name: Db2 and objects
+    summary: Db2 and objects
+    entries:
+      - id: sql
+        what: read-only Db2 query; the whole result as csv, json, md or inserts
+        needs: [query a table, select, catalog views, export rows to csv, rows to json, consultar tabla, sql]
+        tool: sql
+        args: [statement, format, maxRows, set, connection]
+        example: {statement: "SELECT * FROM QSYS2.SYSTABLES FETCH FIRST 5 ROWS ONLY"}
+        cli: "--sql \"VALUES 1\""
+      - id: find-object
+        what: which library holds an object, and authority to it
+        needs: [find object, which library, library list resolves, authority, buscar objeto]
+        tool: find_object
+        args: [name, type]
+        example: {name: "CUSTMAST"}
+      - id: find-export
+        what: who exports a procedure (binder errors)
+        needs: [binder error, CPD5D02, definition not found for symbol, exported procedure, service program exports]
+        tool: find_export
+        args: [symbol, serviceProgram]
+        example: {symbol: "CALCTAX"}
+      - id: compare-object
+        what: the same object here and on another system
+        needs: [compare object, is production running my change, same program on both systems, comparar objeto]
+        tool: compare
+        args: [object, connection]
+        example: {object: "ORD100"}
+      - id: object-info
+        what: an object's timestamps on a read-only server, for compare
+        needs: [object description, dspobjd, object info, create timestamp]
+        tool: object_info
+        args: [object]
+      - id: export-rows
+        what: a table's rows, typed, from a read-only server for copy_rows
+        needs: [export rows, typed rows, rows from production]
+        tool: export_rows
+        args: [from]
+
+  - name: Files
+    summary: files between this PC and the IBM i
+    entries:
+      - id: download-file
+        what: an IFS file or a source member to this PC
+        needs: [download file, ifs file to pc, get a stream file, member to utf-8, copy qtemp member, download to a folder, destination path, descargar archivo]
+        tool: download_file
+        args: [path, member, toCcsid, dest]
+        example: {member: "QTEMP/QSQLTEMP1/PGM1", dest: "out/"}
+        cli: "--fetch /home/USER1/file -o out/"
+        limits: "dest outside the project folder needs confirm: true (a preview first)."
+      - id: download-object
+        what: objects in a save file, to this PC
+        needs: [save file, savf, savobj, export objects, backup an object, export_savf, download objects, crtsavf, guardar objetos, exportar objetos]
+        tool: download_object
+        args: [object, objects, type, dataCompression, dest]
+        example: {object: "MYLIB/ORD100", type: "*PGM", dataCompression: "*NO", dest: "out/"}
+        cli: "--download MYLIB/ORD100 -o out"
+        limits: "One call does DLTF, CRTSAVF, SAVOBJ, the download and DLTF: the save file is MC's own in QTEMP, deleted even when a step fails."
+      - id: upload
+        what: a file or an archive to an IFS folder
+        needs: [upload file, deploy bundle, zip extract, unzip, untar, tar.gz, unpack an archive, copy to ifs, subir archivo, descomprimir]
+        tool: upload_file
+        args: [file, to, extract, confirm]
+        spec: "uploadFolders: [/home/USER1/app]"
+      - id: restore-object
+        what: restore a save file on the IBM i
+        needs: [restore objects, rstobj, load save file, restaurar objetos]
+        coverage: partial
+        tool: upload_file
+        see: [run_command]
+        limits: "In steps: upload_file the .savf into an uploadFolders folder, then run_command CPYFRMSTMF into a save file and RSTOBJ (not into a protectedLibs library)."
+
+  - name: Commands and programs
+    summary: CL commands and programs in MC's job
+    entries:
+      - id: run-command
+        what: one CL command in MC's job, MONMSG-like ignoreErrors
+        needs: [cl command, run cl, monmsg, ignore an expected error, CPF2105, sbmjob, endjob, dltf, ejecutar comando]
+        tool: run_command
+        args: [command, ignoreErrors, confirm]
+        example: {command: "DLTF FILE(MYLIB/WORK)", ignoreErrors: ["CPF2105"]}
+      - id: call-program
+        what: run a program with parameters; rows it changed
+        needs: [call program, check logic, program parameters, rows changed, call with varchar, llamar programa]
+        tool: call_program
+        args: [program, parameters, checkRows, confirm]
+        cli: "--call LIB/PGM --call-params '[...]'"
+      - id: debug-program
+        what: stop at source lines and read variables
+        needs: [debug, breakpoint, variables values, step through, depurar]
+        tool: debug_program
+        args: [program, breakpoints, variables]
+      - id: spool
+        what: spooled files (listings, RPGUNIT, QPJOBLOG)
+        needs: [spooled file, printer output, compile listing, qpjoblog, spool]
+        tool: spool
+        args: [file, job, list]
+      - id: joblog
+        what: the server job's recent messages
+        needs: [joblog, job messages, what happened in the job]
+        tool: joblog
+
+  - name: Test data and other systems
+    summary: test data and other IBM i systems
+    entries:
+      - id: read-only-connection
+        what: read another IBM i (production) read only
+        needs: [production system, another ibm i, read only connection, query production, otro sistema]
+        spec: "connections.readOnly"
+        tool: sql
+        args: [connection]
+        requires: [connection]
+        cli: "--mcp --read-only --libl PRODLIB"
+      - id: copy-rows
+        what: real rows from another system into the development library
+        needs: [copy rows, test data, real data, mask personal data, copiar filas, datos de prueba]
+        tool: copy_rows
+        args: [connection, from, where, set, to, confirm]
+      - id: test-inserts
+        what: rows as INSERT statements for a test's setUp
+        needs: [insert statements, seed data, setup data for a test, rows as inserts]
+        tool: sql
+        args: [format, set, table]
+        example: {statement: "SELECT * FROM TABLE1 WHERE COL1 = 'A1'", format: "inserts"}
+
+  - name: 5250 screens
+    summary: 5250 screens
+    entries:
+      - id: screen
+        what: a green-screen session to run and check display programs
+        needs: [5250, green screen, display file, interactive program, terminal, strdbg, pantalla verde]
+        tool: screen_open
+        args: [confirm, record]
+        see: [screen, screen_send, screen_close]
+
+  - name: Server and scripts
+    summary: the server, sign-ons and scripts
+    entries:
+      - id: status
+        what: version, user, libraries, connections and sign-ons
+        needs: [version, current library, library list, connections, sign ons, estado]
+        tool: status
+      - id: open-project
+        what: open or switch the repository
+        needs: [open project, switch repository, no project]
+        tool: open_project
+        args: [path, sync]
+      - id: scripts
+        what: scripts and pipelines over one connection, exit codes
+        needs: [script, pipeline, batch, ndjson, json-rpc, exit code, errorKind, automation, run tools from shell]
+        cli: "--rpc --batch --script steps.ndjson (--tool NAME --args-json '{...}', --confirm, --fail-fast, --socket)"
+        limits: "A method may name a tool ({\"id\":1,\"method\":\"status\"}); {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"} lists them without a connection."
+      - id: sign-ons
+        what: fewer sign-ons; a limit on them
+        needs: [sign on limit, too many sign ons, one connection, profile disabled]
+        cli: "--single-connection --max-sign-ons 4"
+      - id: doctor
+        what: explain and test the connection
+        needs: [connection problem, cannot connect, ssh fails, diagnose connection]
+        cli: "--doctor"
+      - id: setup
+        what: set up a client (VS Code, Claude Code, Codex) and skills
+        needs: [setup vscode, install skills, mcp.json, configure copilot]
+        cli: "--setup-vscode --project . (or --install-skills --agent claude)"
+      - id: promote
+        what: promote or deploy into a production library
+        needs: [promote to production, deploy to production, change management, release to prod, pasar a produccion]
+        coverage: none
+        limits: "MC never writes into a protectedLibs library. In steps, outside those: download_object, upload_file and RSTOBJ (run_command); otherwise the shop's change management tool."

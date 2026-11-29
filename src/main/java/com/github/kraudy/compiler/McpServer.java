@@ -26,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -93,6 +94,7 @@ public class McpServer {
       "screen_send", "screen_close"));
   static final String NO_PROJECT = "No project is open: MasterCompiler started outside a repository. Clone the repository "
       + "(git clone ...), then call open_project with its absolute path; or start the client in the repository folder.";
+  static final String CAPABILITIES = "capabilities";
   static final int DEFAULT_BUILD_WAIT = 20;
   static final int MAX_WAIT = 120;
   private final java.util.concurrent.ExecutorService workers = java.util.concurrent.Executors.newCachedThreadPool(r -> {
@@ -261,8 +263,32 @@ public class McpServer {
       case "initialize": return initialize(params);
       case "ping":       return mapper.createObjectNode();
       case "tools/list": return toolsList();
+      case "tools/call": return CAPABILITIES.equals(params.path("name").asText("")) ? capabilities(params.path("arguments")) : null;
       default:           return null;
     }
+  }
+
+  /* capabilities: what MC does for a need, from the catalog and these tools; no connection, no project */
+  private ObjectNode capabilities(JsonNode args) {
+    try {
+      return toolResult(pretty.writeValueAsString(Capabilities.load().answer(args.path("need").asText(""),
+          toolsList().path("tools"), !readOnlyMode, mapper)), false);
+    } catch (JsonProcessingException e) {
+      return toolResult(e.getMessage(), true);
+    }
+  }
+
+  /* The capabilities tool: the first one listed, so a client that shows only names still sees it */
+  private ObjectNode capabilitiesTool() {
+    ObjectNode schema = mapper.createObjectNode();
+    schema.put("type", "object");
+    schema.putObject("properties").putObject("need").put("type", "string").put("description", "What you want to do, "
+        + "in plain words (English or Spanish), e.g. \"save objects into a save file and download it\". Left out: the "
+        + "whole index");
+    return tool(CAPABILITIES, "What MasterCompiler already does for a need: the tool and its arguments (or the CLI "
+        + "option or spec key), an example, and whether MC covers it fully, partly or not, with its limits. Call it before "
+        + "saying MC lacks something, proposing a new MC feature or scripting around MC. Answers at once, without an IBM "
+        + "i connection or a project.", schema);
   }
 
   private ObjectNode initialize(JsonNode params) {
@@ -273,7 +299,16 @@ public class McpServer {
     ObjectNode info = result.putObject("serverInfo");
     info.put("name", "mastercompiler");
     info.put("version", MasterCompiler.version());
-    result.put("instructions",
+    JsonNode here = toolsList().path("tools");
+    Capabilities catalog = Capabilities.load();
+    if (readOnlyMode) {
+      result.put("instructions", catalog.opening(here) + " This server reads another IBM i, read only: the libraries "
+          + readLibs + ". Nothing is built, written or run there. The IBM i password never goes in the chat; after an "
+          + "authentication error, do not retry: follow the error's steps.\nWhat it does (capabilities has the arguments "
+          + "and an example of each):\n" + catalog.index(here, false));
+      return result;
+    }
+    result.put("instructions", catalog.opening(here) + " " +
         (specName() != null ? "Builds IBM i objects from the MasterCompiler spec " + specName() + ". "
             : "Builds IBM i objects from a repository. " + NO_PROJECT + " ") +
         "Call plan to see what would compile, build to compile (errors come back with file, line, " +
@@ -286,7 +321,8 @@ public class McpServer {
         "write or stop (clean, call_program, debug_program, run_command, copy_rows, upload_file, screen_open, cancel) first show a preview: call them with confirm: true only " +
         "after the user agreed. The IBM i password never goes in the chat: in VS Code the user types it in VS Code's prompt; " +
         "in a terminal client it comes from IBMI_PASSWORD_COMMAND or IBMI_PASSWORD_FILE in the server entry's env; after an " +
-        "authentication error, do not retry: follow the error's steps." + pendingRequest());
+        "authentication error, do not retry: follow the error's steps." + pendingRequest()
+        + "\nWhat MC already does (capabilities has the arguments and an example of each):\n" + catalog.index(here, true));
     return result;
   }
 
@@ -306,6 +342,7 @@ public class McpServer {
     if (readOnlyMode) return readOnlyToolsList();
     ObjectNode result = mapper.createObjectNode();
     ArrayNode tools = result.putArray("tools");
+    tools.add(capabilitiesTool());
 
     tools.add(tool("build",
         "Compile targets on the IBM i. With 'files' or 'since' only the targets whose sources " +
@@ -857,6 +894,7 @@ public class McpServer {
   private ObjectNode readOnlyToolsList() {
     ObjectNode result = mapper.createObjectNode();
     ArrayNode tools = result.putArray("tools");
+    tools.add(capabilitiesTool());
     ObjectNode sqlSchema = mapper.createObjectNode();
     sqlSchema.put("type", "object");
     ObjectNode sqlProps = sqlSchema.putObject("properties");
@@ -1010,6 +1048,7 @@ public class McpServer {
   private ObjectNode callTool(JsonNode params) throws Exception {
     String name = params.path("name").asText("");
     JsonNode args = params.path("arguments");
+    if (name.equals(CAPABILITIES)) return capabilities(args);
     if (readOnlyMode) return callReadOnly(name, args);
     if (!parser.hasProject() && !WITHOUT_PROJECT.contains(name)) return toolResult(NO_PROJECT, true);
     if (ScreenTools.TOOLS.contains(name)) {

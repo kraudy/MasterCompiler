@@ -70,6 +70,11 @@ holds one IBM i job (and over `--ssh` one SSH session) for all of a script's cal
   {"jsonrpc":"2.0","id":1,"result":{"curlib":"MYLIB", ...}}
   {"jsonrpc":"2.0","id":2,"result":{"columns":["00001"],"rows":[["ME"]],"rowCount":1}}
   ```
+
+* What MC already does, without a connection or a project: `--tool capabilities --args-json '{"need":"save objects
+  into a save file"}'` answers with the tool, its arguments (their descriptions), an example, the CLI option or spec key
+  and whether MC covers the need (`full`, `partial` with its limits, `none`); without `need` the whole index. Every tool
+  with its arguments: `echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | java -jar MasterCompiler.jar --rpc --script -`.
 * `--script <file|->`: the same over a file of JSON-RPC requests (NDJSON, or pretty-printed as `jq` writes it). A
   method may name a tool, as with `--tool`: `{"id":1,"method":"run_command","params":{"command":"DSPLIBL"}}`; the
   answers stay MCP results (`content`, `structuredContent`) unless `--rpc` is given too. Elsewhere such a method gets
