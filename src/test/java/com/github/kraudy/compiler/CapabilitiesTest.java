@@ -212,7 +212,7 @@ class CapabilitiesTest {
   /* SKILL.md's section is the catalog's; -Dcapabilities.write=true writes it */
   @Test
   void skillSectionIsTheCatalogs() throws Exception {
-    String skill = new String(Files.readAllBytes(SKILL), StandardCharsets.UTF_8);
+    String skill = new String(Files.readAllBytes(SKILL), StandardCharsets.UTF_8).replace("\r\n", "\n");  // a Windows checkout
     String section = Capabilities.load().skillSection();
     if (Boolean.getBoolean("capabilities.write")) {
       int start = skill.indexOf(Capabilities.SKILL_START);
