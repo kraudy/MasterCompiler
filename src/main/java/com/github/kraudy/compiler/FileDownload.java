@@ -231,14 +231,21 @@ final class FileDownload {
    */
   static Destination destination(JsonNode args, File project) throws IOException {
     String defaultName = defaultName(args);
-    if (!args.hasNonNull("dest")) {
-      Path file = new File(resultsFolder(project), checkName(args.path("name").asText(defaultName))).toPath();
-      Destination to = new Destination(project, null, file, false, args);
-      to.check();
-      return to;
-    }
+    if (!args.hasNonNull("dest")) return inResults(project, checkName(args.path("name").asText(defaultName)), args);
     if (args.hasNonNull("name")) throw new IllegalArgumentException("Give 'name' (a file in .mc/results/) or 'dest' (a path), not both");
-    String given = args.get("dest").asText("").trim();
+    return destination(args.get("dest").asText(""), defaultName, project, args);
+  }
+
+  /* .mc/results/<name> in the project */
+  static Destination inResults(File project, String name, JsonNode args) throws IOException {
+    Destination to = new Destination(project, null, new File(resultsFolder(project), name).toPath(), false, args);
+    to.check();
+    return to;
+  }
+
+  /* 'dest' as given (a file, or a folder: defaultName in it), project-relative or absolute; args' confirm counts */
+  static Destination destination(String dest, String defaultName, File project, JsonNode args) throws IOException {
+    String given = dest.trim();
     if (given.isEmpty() || given.indexOf('\0') >= 0) throw new IllegalArgumentException("'dest' is a path on this PC, e.g. out/app.savf");
     File named = new File(given).isAbsolute() ? new File(given) : new File(project, given);
     if (named.isDirectory() || given.endsWith("/") || given.endsWith("\\")) named = new File(named, checkName(defaultName));
@@ -249,6 +256,23 @@ final class FileDownload {
     Destination to = new Destination(project, given, folder.resolve(normal.getFileName()), !folder.startsWith(real(project)), args);
     to.check();
     return to;
+  }
+
+  /* dest as a folder (it may not exist yet): its path with links followed; never a .git, a key folder or a file */
+  static Path folderOf(String dest, File project) throws IOException {
+    String given = dest.trim();
+    if (given.isEmpty() || given.indexOf('\0') >= 0) throw new IllegalArgumentException("'dest' is a folder on this PC, e.g. out/sources");
+    Path normal = (new File(given).isAbsolute() ? new File(given) : new File(project, given)).getAbsoluteFile().toPath().normalize();
+    refuseUnsafe(normal);
+    Path folder = resolved(normal);
+    if (folder == null) throw new IllegalArgumentException("'dest' has no folder on this PC: " + given);
+    refuseUnsafe(folder);
+    if (Files.exists(folder) && !Files.isDirectory(folder)) throw new IllegalArgumentException("'dest' is a file, not a folder: " + given);
+    return folder;
+  }
+
+  static boolean inProject(Path path, File project) throws IOException {
+    return path.startsWith(real(project));
   }
 
   /* A folder with its symbolic links followed: the nearest one that exists, real, and the rest as named; null when none */
@@ -305,10 +329,16 @@ final class FileDownload {
 
     /* Outside the project without confirm: what it would write, nothing downloaded nor copied for it; else null */
     ObjectNode preview() throws IOException {
+      ObjectNode preview = preview("Nothing was downloaded and no copy was made for it");
+      if (preview != null) preview.put("downloaded", false);
+      return preview;
+    }
+
+    /* The same for another tool: what was not done yet, in its words */
+    ObjectNode preview(String nothingDone) throws IOException {
       if (!outside || confirmed) return null;
       ObjectNode preview = mapper.createObjectNode();
       preview.put("confirmed", false);
-      preview.put("downloaded", false);
       preview.put("outsideProject", true);
       preview.put("dest", given);
       preview.put("wouldWrite", file.toString());
@@ -321,7 +351,7 @@ final class FileDownload {
       Path missing = file.getParent();
       while (missing.getParent() != null && !Files.exists(missing.getParent())) missing = missing.getParent();
       if (!Files.exists(missing)) preview.put("createsFolder", missing.toString());
-      preview.put("next", "Nothing was downloaded and no copy was made for it: " + file + " is outside the project folder "
+      preview.put("next", nothingDone + ": " + file + " is outside the project folder "
           + project.getAbsolutePath() + ". Show the user where it would write (and what it replaces); if they agree, call "
           + "again with confirm: true.");
       return preview;
@@ -354,6 +384,33 @@ final class FileDownload {
       File folder = file.getParent().toFile();
       if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("Cannot create " + folder);
       check();
+    }
+
+    /* content into the file, through a new file next to it moved over it: never half a file under its name */
+    ObjectNode write(byte[] content) throws Exception {
+      prepare();
+      boolean replaced = Files.exists(file, LinkOption.NOFOLLOW_LINKS);
+      File partial = DataFetch.partialFile(file.getParent().toFile(), ".mc-write-");
+      try {
+        Files.write(partial.toPath(), content);
+        check();
+        Files.move(partial.toPath(), file, StandardCopyOption.REPLACE_EXISTING);
+      } finally {
+        partial.delete();
+      }
+      ObjectNode result = mapper.createObjectNode();
+      where(result);
+      result.put("bytes", content.length);
+      result.put("sha256", FileUpload.sha256(file.toFile()));
+      if (replaced) result.put("replaced", true);
+      return result;
+    }
+
+    /* Where it went: localPath, and the project-relative file or outsideProject */
+    void where(ObjectNode result) throws IOException {
+      result.put("localPath", file.toString());
+      if (outside) result.put("outsideProject", true);
+      else result.put("file", real(project).relativize(file).toString().replace('\\', '/'));
     }
 
     /*

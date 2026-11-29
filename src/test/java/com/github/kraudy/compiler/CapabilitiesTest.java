@@ -27,6 +27,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 class CapabilitiesTest {
   private static final ObjectMapper mapper = new ObjectMapper();
   private static final McpServer SERVER = new McpServer(new ArgParser(new String[] { "--mcp" }));
+  private static final McpServer OVER_SSH = new McpServer(new ArgParser(new String[] { "--mcp", "--ssh" }));
   private static final McpServer READ_ONLY = new McpServer(new ArgParser(new String[] { "--mcp", "--read-only", "--libl", "LIB1" }));
   private static final Path SKILL = Paths.get("skills/mastercompiler/SKILL.md");
 
@@ -37,6 +38,7 @@ class CapabilitiesTest {
   private static Map<String, JsonNode> byName() {
     Map<String, JsonNode> tools = new LinkedHashMap<String, JsonNode>();
     for (JsonNode tool : tools(READ_ONLY)) tools.put(tool.path("name").asText(), tool);
+    for (JsonNode tool : tools(OVER_SSH)) tools.put(tool.path("name").asText(), tool);  // clean_remote
     for (JsonNode tool : tools(SERVER)) tools.put(tool.path("name").asText(), tool);  // the build server's wins
     return tools;
   }
@@ -105,6 +107,17 @@ class CapabilitiesTest {
     }
   }
 
+  /* A confirmed dest replaces a file anywhere on the PC: sql and import_source say so too; a read-only server's sql only reads */
+  @Test
+  void writersAreMarkedDestructive() {
+    Map<String, JsonNode> tools = byName();
+    for (String name : new String[] { "sql", "import_source", "download_file", "clean_remote" }) {
+      assertTrue(tools.get(name).path("annotations").path("destructiveHint").asBoolean(), name);
+      assertFalse(tools.get(name).path("annotations").path("readOnlyHint").asBoolean(true), name);
+    }
+    for (JsonNode tool : tools(READ_ONLY)) assertFalse(tool.path("annotations").path("destructiveHint").asBoolean(), tool.path("name").asText());
+  }
+
   @Test
   void everyToolIsInTheCatalog() {
     Set<String> catalogued = new HashSet<String>();
@@ -149,6 +162,13 @@ class CapabilitiesTest {
     needs.put("restore a savf onto the IBM i", "restore-object");
     needs.put("does production run the same version of my program", "compare-object");
     needs.put("untar a bundle into the IFS", "upload");
+    needs.put("upload a file from a folder outside the project", "upload");
+    needs.put("ver el listado de compilacion", "spool");
+    needs.put("verify the cleanup left nothing", "verify-cleanup");
+    needs.put("list the files in an IFS folder", "verify-cleanup");
+    needs.put("end the trial and remove MC from the IBM i", "clean-remote");
+    needs.put("csv without bom for a script", "sql");
+    needs.put("write the query result to a folder outside the repo", "sql");
     List<String> missed = new ArrayList<String>();
     for (Map.Entry<String, String> need : needs.entrySet()) {
       List<String> found = ids(ask(SERVER, need.getKey()));
@@ -183,7 +203,8 @@ class CapabilitiesTest {
     assertTrue(index.path("areas").size() > 5 && index.has("version"));
     for (JsonNode area : index.path("areas")) {
       for (JsonNode e : area.path("entries")) {
-        boolean readOnlyOnly = e.path("id").asText().equals("object-info") || e.path("id").asText().equals("export-rows");
+        boolean readOnlyOnly = e.path("id").asText().equals("object-info") || e.path("id").asText().equals("export-rows")
+            || e.path("id").asText().equals("clean-remote");  // read-only servers' tools, and the SSH server's
         assertEquals(readOnlyOnly, e.has("availableHere"), e.toString());
       }
     }
@@ -198,9 +219,11 @@ class CapabilitiesTest {
   }
 
   @Test
-  void instructionsOpenWithWhatMcDoesAndHowToAsk() {
+  void instructionsOpenWithWhatMcDoesAndHowToAsk() throws Exception {
     String instructions = SERVER.localResult("initialize", mapper.createObjectNode()).path("instructions").asText();
     assertTrue(instructions.substring(0, 512).contains("call capabilities"), instructions.substring(0, 512));
+    assertTrue(instructions.substring(0, 512).contains("proposing a new MC feature"), "a wishlist is checked too");
+    assertFalse(ask(OVER_SSH, "remove MC from the IBM i").path("matches").get(0).has("availableHere"), "over SSH it is there");
     assertTrue(instructions.contains("download_object (object, objects, type, dataCompression, dest)"));
     String readOnly = READ_ONLY.localResult("initialize", mapper.createObjectNode()).path("instructions").asText();
     for (String elsewhere : new String[] { "download_object", "build", "plan", "cancel", "run_command", "--", "connection)" }) {

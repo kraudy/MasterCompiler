@@ -2,30 +2,40 @@ package com.github.kraudy.compiler;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import com.github.kraudy.compiler.CompilationPattern.ObjectType;
+import com.github.kraudy.compiler.CompilationPattern.ParamCmd;
 
 /*
  * --target NAME[,NAME.TYPE...]: build only these targets of the spec, not their dependents or dependencies.
  * A bare NAME takes every target with that object name in one library (the module and the service program of one
- * name too); NAME.TYPE (DUMPSTATIC.SRVPGM) takes the one of that object type. The spec's own form works as well,
+ * name too); NAME.TYPE (DUMPSTATIC.SRVPGM) takes the one of that object type, and NAME.FILE any file of that name
+ * (DSPF, PF, LF, PRTF, TABLE, VIEW: the system's *FILE). The spec's own form works as well,
  * as much of it as needed: LIB/NAME, LIB.NAME.TYPE, LIB.NAME.TYPE.SOURCETYPE (ROBKRAUDY2.ARTPSETL.PGM.RPGLE).
  * A name in several libraries must be qualified with its library.
  */
 final class TargetSelection {
   private static final Pattern NAME = Pattern.compile("[A-Z0-9_#@$]{1,10}");
+  /* A type a target is named by: the spec's own (DSPF) or the system's that several share (FILE) */
+  private static final Set<String> TYPES = new LinkedHashSet<String>();
+  static {
+    for (ObjectType type : ObjectType.values()) TYPES.add(type.name());
+    TYPES.add(ParamCmd.FILE.name());
+  }
 
   private final String library;     // null: any
   private final String objectName;
-  private final ObjectType objectType;  // null: any
+  private final String objectType;      // null: any; the spec's type or the system's (FILE)
   private final String sourceType;      // null: any
   private final String text;
 
-  private TargetSelection(String text, String library, String objectName, ObjectType objectType, String sourceType) {
+  private TargetSelection(String text, String library, String objectName, String objectType, String sourceType) {
     this.text = text;
     this.library = library;
     this.objectName = objectName;
@@ -59,15 +69,11 @@ final class TargetSelection {
       if (count < 1 || count > 3 || (library != null && at == 0 && count > 2) || !NAME.matcher(names[at]).matches()) {
         throw new IllegalArgumentException(bad);
       }
-      ObjectType type = null;
-      String source = null;
-      if (count >= 2) {
-        try {
-          type = ObjectType.valueOf(names[at + 1]);
-        } catch (IllegalArgumentException e) {
-          throw new IllegalArgumentException("--target: " + names[at + 1] + " is not an object type (PGM, MODULE, SRVPGM, FILE, ...): " + part.trim());
-        }
+      String type = count >= 2 ? names[at + 1] : null;
+      if (type != null && !TYPES.contains(type)) {
+        throw new IllegalArgumentException("--target: " + type + " is not an object type (" + String.join(", ", TYPES) + "): " + part.trim());
       }
+      String source = null;
       if (count == 3) {
         source = names[at + 2];
         if (!NAME.matcher(source).matches()) throw new IllegalArgumentException(bad);
@@ -78,7 +84,8 @@ final class TargetSelection {
   }
 
   boolean matches(TargetKey key) {
-    return key.getObjectName().equalsIgnoreCase(objectName) && (objectType == null || key.getObjectTypeEnum() == objectType)
+    return key.getObjectName().equalsIgnoreCase(objectName)
+        && (objectType == null || key.getObjectTypeEnum().name().equals(objectType) || key.getObjectTypeName().equals(objectType))
         && (library == null || key.getLibrary().equalsIgnoreCase(library))
         && (sourceType == null || key.getSourceType().equalsIgnoreCase(sourceType));
   }

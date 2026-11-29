@@ -42,14 +42,16 @@ it answers with the tool, its arguments, an example and whether MC covers the ne
 | Build | refuse to replace objects this project did not build | `build` (noOverwrite); CLI `--no-overwrite` |
 | Build | build over SSH from a laptop or CI | CLI `--remote --project . (or --push /home/USER1/repo)` |
 | Build | delete this project's objects (a preview first) | `clean` (confirm, formerTargets) |
-| Build | what a session added, then delete only that | `inventory` (library, ifs, save); `clean` |
+| Build | what a session added, then delete only that | `inventory` (library, ifs, save, since); `clean`; `clean_remote` |
+| Build | check a cleanup, list an IFS folder | `inventory` (since, library, ifs, offset, limit); `clean_remote` |
+| Build | end a trial, delete MC's own files on the IBM i | `clean_remote` (since, keep, confirm); `inventory`; `clean`; CLI `--clean-remote --remote` |
 | Build | whole libraries side by side | `inventory` (library); `compare`; `sql`. Partly: No library-to-library diff in one call: inventory lists one library of the build system at a time, sql reads a read-only connection's OBJECT_STATISTICS, and compare checks one object on both systems. |
 | Sources and specs | generate a dependency-ordered spec from the sources | CLI `--scan . --generate-only -o build.yaml` |
 | Sources and specs | convert a TOBi / Bob project | CLI `--from-tobi .` |
-| Sources and specs | bring source members from the IBM i into the repository | `import_source` (objects, members, into); CLI `--import LIB/SRCPF -o repo` |
+| Sources and specs | bring source members from the IBM i into the repository | `import_source` (objects, members, into, dest); CLI `--import LIB/SRCPF -o repo` |
 | Sources and specs | where an object was compiled from | `find_source` (objects, connection) |
 | Sources and specs | edit source members on the IBM i in place | not in MC: Sources live in the repository; import_source brings members there. DDS and OPM targets compile from a member MC writes from the repository (build's replaceMembers). |
-| Db2 and objects | read-only Db2 query; the whole result as csv, json, md or inserts | `sql` (statement, format, maxRows, set, connection); CLI `--sql "VALUES 1"` |
+| Db2 and objects | read-only Db2 query; the whole result as csv, json, md or inserts | `sql` (statement, format, dest, bom, maxRows, set, connection); CLI `--sql "VALUES 1"` |
 | Db2 and objects | which library holds an object, and authority to it | `find_object` (name, type) |
 | Db2 and objects | who exports a procedure (binder errors) | `find_export` (symbol, serviceProgram) |
 | Db2 and objects | the same object here and on another system | `compare` (object, connection) |
@@ -57,7 +59,7 @@ it answers with the tool, its arguments, an example and whether MC covers the ne
 | Db2 and objects | a table's rows, typed, from a read-only server for copy_rows | `export_rows` (from) |
 | Files | an IFS file or a source member to this PC | `download_file` (path, member, toCcsid, dest); CLI `--fetch /home/USER1/file -o out/` |
 | Files | objects in a save file, to this PC | `download_object` (object, objects, type, dataCompression, dest); CLI `--download MYLIB/ORD100 -o out` |
-| Files | a file or an archive to an IFS folder | `upload_file` (file, to, extract, confirm); spec `uploadFolders: [/home/USER1/app]` |
+| Files | a file or an archive to an IFS folder | `upload_file` (file, to, extract, confirm); spec `uploadFolders: [/home/USER1/app] (where on the IBM i); uploadSources: [/path/on/pc] (folders outside the project files may come from)` |
 | Files | restore a save file on the IBM i | `upload_file`; `run_command`. Partly: In steps: upload_file the .savf into an uploadFolders folder, then run_command CPYFRMSTMF into a save file and RSTOBJ (not into a protectedLibs library). |
 | Commands and programs | one CL command in MC's job, MONMSG-like ignoreErrors | `run_command` (command, ignoreErrors, confirm) |
 | Commands and programs | run a program with parameters; rows it changed | `call_program` (program, parameters, checkRows, confirm); CLI `--call LIB/PGM --call-params '[...]'` |

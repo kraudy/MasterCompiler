@@ -1,13 +1,17 @@
 package com.github.kraudy.compiler;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Paths;
 import java.nio.charset.StandardCharsets;
 import java.sql.Types;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -19,8 +23,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /*
  * sql with 'format': the whole result (SqlTools.queryForFile, read wherever the query ran) written on the PC to
- * .mc/results/<file>, so big results stay out of the chat and the user can open or share them:
- *   csv      every value quoted, " doubled, NULL empty, UTF-8 with a BOM (Excel reads it right)
+ * .mc/results/<file> (or dest: a path on the PC, outside the project only with confirm), so big results stay out of
+ * the chat and the user can open or share them:
+ *   csv      every value quoted, " doubled, NULL empty, UTF-8 with a BOM (Excel reads it right; bom: false leaves it out)
  *   json     an array of objects by column name (a repeated name gets _2, _3)
  *   md       a Markdown table
  *   inserts  INSERT statements with typed literals: numbers as they are (exact), DATE / TIME / TIMESTAMP '...',
@@ -34,7 +39,71 @@ final class ResultFiles {
   private static final Pattern ONLY_TABLE = Pattern.compile(
       "\\bFROM\\s+((?:[A-Z$#@][A-Z0-9_$#@]*\\s*[./]\\s*)?([A-Z$#@][A-Z0-9_$#@]*))", Pattern.CASE_INSENSITIVE);
 
+  /* format -> the file's extension */
+  private static final Map<String, String> EXTENSIONS = new LinkedHashMap<String, String>();
+  static {
+    EXTENSIONS.put("csv", "csv");
+    EXTENSIONS.put("json", "json");
+    EXTENSIONS.put("md", "md");
+    EXTENSIONS.put("inserts", "sql");
+  }
+
   private ResultFiles() {}
+
+  private static String format(JsonNode args) {
+    String format = args.path("format").asText().trim().toLowerCase(Locale.ROOT);
+    if (!EXTENSIONS.containsKey(format)) {
+      throw new IllegalArgumentException("format is " + String.join(", ", EXTENSIONS.keySet()) + ", not '" + format + "'");
+    }
+    return format;
+  }
+
+  /* The path a dest was checked as, before the query ran: written there and nowhere else */
+  static final String PLANNED = "destChecked";
+
+  /* Where the file goes, every argument checked: .mc/results/<file>, or dest (as it was checked before the query) */
+  private static FileDownload.Destination destination(JsonNode args, File project) throws IOException {
+    String format = format(args);
+    String planned = args.path(PLANNED).asText("");
+    String name = !planned.isEmpty() ? Paths.get(planned).getFileName().toString()
+        : fileName(args, format.equals("inserts") ? table(args) : null, EXTENSIONS.get(format));
+    if (!args.hasNonNull("dest")) return FileDownload.inResults(project, name, args);
+    if (!args.path("file").asText("").trim().isEmpty()) {
+      throw new IllegalArgumentException("Give 'file' (a name in .mc/results/) or 'dest' (a path), not both");
+    }
+    FileDownload.Destination to = FileDownload.destination(args.get("dest").asText(""), name, project, args);
+    if (!planned.isEmpty() && !to.file.toString().equals(planned)) {
+      throw new IllegalArgumentException("dest now leads to " + to.file + ", not " + planned + " as it was checked (a "
+          + "symbolic link changed): nothing was written");
+    }
+    return to;
+  }
+
+  /*
+   * Before the query runs: an error for a wrong format or dest, a preview for a dest outside the project without
+   * confirm; null when it may run
+   */
+  static ObjectNode before(JsonNode args, File project) {
+    if (!wanted(args)) return args.hasNonNull("dest") ? error("dest is where format's file goes: give format too") : null;
+    try {
+      if (!args.hasNonNull("dest")) {
+        format(args);
+        return null;
+      }
+      FileDownload.Destination to = destination(args, project);
+      ObjectNode preview = to.preview("Nothing was run: the query runs once you confirm");
+      if (preview != null) {
+        preview.putObject("confirmWith").put("dest", to.file.toString()).put("confirm", true);  // that file, not a new time's
+        return text(mapper.writeValueAsString(preview), false);
+      }
+      if (args instanceof ObjectNode) ((ObjectNode) args).put(PLANNED, to.file.toString());
+      return null;
+    } catch (IllegalArgumentException e) {
+      return error(e.getMessage());
+    } catch (IOException e) {
+      return error("dest: " + e.getMessage());
+    }
+  }
 
   static boolean wanted(JsonNode args) {
     return !args.path("format").asText("").trim().isEmpty();
@@ -43,39 +112,36 @@ final class ResultFiles {
   /* The tool result with the file written, or an error result; 'result' is the full query (SqlTools) */
   static ObjectNode finish(JsonNode args, ObjectNode result, File project) {
     if (!wanted(args) || result.path("isError").asBoolean(false)) return result;
-    String format = args.path("format").asText().trim().toLowerCase(Locale.ROOT);
     try {
+      String format = format(args);
       JsonNode full = mapper.readTree(result.path("content").path(0).path("text").asText("{}"));
       if (!full.has("rows")) return result;  // not a file query (an older MC on the other side): as it came
+      boolean bom = args.path("bom").asBoolean(true);
       String content;
-      String ext;
       String table = null;
       ObjectNode answer = mapper.createObjectNode();
       switch (format) {
-        case "csv":  content = "\uFEFF" + csv(full); ext = "csv"; break;
-        case "json": content = mapper.writeValueAsString(objects(full)); ext = "json"; break;
-        case "md":   content = markdown(full); ext = "md"; break;
-        case "inserts":
+        case "csv":  content = (bom ? "\uFEFF" : "") + csv(full); break;
+        case "json": content = mapper.writeValueAsString(objects(full)); break;
+        case "md":   content = markdown(full); break;
+        default:
           table = table(args);
           content = inserts(full, table, "keep".equalsIgnoreCase(args.path("generated").asText("omit")), answer);
-          ext = "sql";
           break;
-        default:
-          return error("format is csv, json, md or inserts, not '" + format + "'");
       }
-      File dir = new File(project, ".mc/results");
-      dir.mkdirs();
-      File file = new File(dir, fileName(args, table, ext));
-      java.nio.file.Files.write(file.toPath(), content.getBytes(StandardCharsets.UTF_8));
+      FileDownload.Destination to = destination(args, project);
+      ObjectNode written = to.write(content.getBytes(StandardCharsets.UTF_8));
+      to.log("statement", args.path("statement").asText(), written);
 
       ObjectNode head = mapper.createObjectNode();
-      head.put("file", file.getAbsolutePath());
+      head.put("file", written.path("localPath").asText());
       head.setAll(answer);
       answer = head;
-      answer.put("projectPath", ".mc/results/" + file.getName());
+      if (written.has("file")) answer.put("projectPath", written.path("file").asText());
+      if (written.has("outsideProject")) answer.put("outsideProject", true);
+      if (written.has("replaced")) answer.put("replacedFile", true);
       answer.put("format", format);
-      answer.put("rowCount", full.path("rowCount").asInt());
-      if (full.has("moreRows")) answer.set("moreRows", full.get("moreRows"));
+      if (format.equals("csv")) answer.put("bom", bom);
       ArrayNode columns = answer.putArray("columns");
       for (JsonNode c : full.path("columns")) columns.add(c.path("name").asText());
       if (full.has("maskedColumns")) answer.set("maskedColumns", full.get("maskedColumns"));
@@ -84,8 +150,8 @@ final class ResultFiles {
       for (int r = 0; r < Math.min(ROWS_IN_ANSWER, full.path("rows").size()); r++) first.add(full.path("rows").get(r));
       if (table != null) answer.put("insertInto", table);
       if (full.has("generatedColumns")) answer.set("generatedColumns", full.get("generatedColumns"));
-      answer.put("next", "The whole result is in the file (git-ignored, under .mc). Tell the user where it is; read it from "
-          + "there instead of running the query again.");
+      answer.put("next", "The whole result is in the file" + (args.hasNonNull("dest") ? "" : " (git-ignored, under .mc)")
+          + ". Tell the user where it is; read it from there instead of running the query again.");
       return text(mapper.writeValueAsString(answer), false);
     } catch (IllegalArgumentException e) {
       return error(e.getMessage());

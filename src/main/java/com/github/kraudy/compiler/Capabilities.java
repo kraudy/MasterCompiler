@@ -270,8 +270,8 @@ final class Capabilities {
       }
       if (!tools.isEmpty()) parts.add(area.summary + " (" + String.join(", ", tools) + ")");
     }
-    return "MasterCompiler (MC) works with an IBM i from this repository. Before saying MC cannot do something, or "
-        + "scripting around it, call capabilities with the need: it answers without a connection, with the tool, its "
+    return "MasterCompiler (MC) works with an IBM i from this repository. Before saying MC cannot do something, "
+        + "scripting around it, or proposing a new MC feature (feedback, a wishlist), call capabilities with each need: it answers without a connection, with the tool, its "
         + "arguments, an example and whether MC covers it. MC does: " + String.join("; ", parts) + ".";
   }
 

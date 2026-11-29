@@ -150,6 +150,24 @@ public class CTargetsAndSelectionTest {
     assertEquals(1, TargetSelection.select(both, TargetSelection.parse("RUNDUMP")).size(), "a name in one library needs no library");
   }
 
+  /* NAME.FILE: the system's type, any of the files of that name (a DSPF here); a type that is none is refused, listing them */
+  @Test
+  void targetSelectionTakesFileForAnyFile() throws Exception {
+    List<TargetKey> targets = new ArrayList<TargetKey>(scan().targets.keySet());
+    Path screens = Files.createDirectories(tempDir.resolve("screens"));
+    Path qddssrc = Files.createDirectories(screens.resolve("QDDSSRC"));
+    Files.write(qddssrc.resolve("ORDDSP.dspf"), "     A          R FMT1\n".getBytes(StandardCharsets.UTF_8));
+    targets.addAll(new SpecGenerator(null, false, true).generate(screens.toString(), "curlib").targets.keySet());
+    for (String form : new String[] { "ORDDSP.FILE", "orddsp.dspf", "CURLIB.ORDDSP.FILE", "CURLIB/ORDDSP.FILE" }) {
+      List<TargetKey> one = TargetSelection.select(targets, TargetSelection.parse(form));
+      assertEquals(1, one.size(), form);
+      assertEquals("ORDDSP", one.get(0).getObjectName(), form);
+    }
+    assertThrows(IllegalArgumentException.class, () -> TargetSelection.select(targets, TargetSelection.parse("HELLO.FILE")), "a program is no file");
+    IllegalArgumentException bad = assertThrows(IllegalArgumentException.class, () -> TargetSelection.parse("ORDDSP.FILES"));
+    assertTrue(bad.getMessage().contains("DSPF") && bad.getMessage().contains("FILE)"), bad.getMessage());
+  }
+
   @Test
   void targetSelectionRefusesWhatTheSpecDoesNotHave() throws Exception {
     BuildSpec spec = scan();

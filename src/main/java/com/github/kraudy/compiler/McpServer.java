@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
 import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
@@ -92,6 +93,16 @@ public class McpServer {
   static final Set<String> WITHOUT_PROJECT = new HashSet<String>(java.util.Arrays.asList("status", "open_project", "sql",
       "find_object", "find_source", "joblog", "spool", "build_status", "whats_running", "cancel", "screen_open", "screen",
       "screen_send", "screen_close"));
+  /* Tools that change something (the IBM i, or a file a confirmed dest replaces anywhere on this PC): MCP's destructive hint */
+  static final Set<String> DESTRUCTIVE = new HashSet<String>(java.util.Arrays.asList("build", "clean", "clean_remote",
+      "call_program", "copy_rows", "upload_file", "cancel", "run_command", "debug_program", "screen_open", "screen_send",
+      "download_file", "download_object", "sql", "import_source"));
+  /* A tool whose file goes on this PC: its dest checked before it runs (an error, or a preview when outside the project) */
+  static final Map<String, BiFunction<JsonNode, File, ObjectNode>> BEFORE_ON_PC = new LinkedHashMap<String, BiFunction<JsonNode, File, ObjectNode>>();
+  static {
+    BEFORE_ON_PC.put("sql", ResultFiles::before);
+    BEFORE_ON_PC.put("import_source", ImportDest::before);
+  }
   static final String NO_PROJECT = "No project is open: MasterCompiler started outside a repository. Clone the repository "
       + "(git clone ...), then call open_project with its absolute path; or start the client in the repository folder.";
   static final String CAPABILITIES = "capabilities";
@@ -414,7 +425,9 @@ public class McpServer {
         + "MC did not create or that changed since). Only the current library. With "
         + "formerTargets: true it deletes the objects MC built for targets taken out of the spec instead. With since: "
         + "an inventory's name, it deletes what is new in the current library (and the inventory's IFS folder) since that "
-        + "inventory instead: objects and source members new or created again, files new, only this user's.",
+        + "inventory instead: objects and source members new or created again (existedBefore names those there before), "
+        + "files and empty folders new, only this user's; members there before and rewritten since (EVFEVENT) are listed "
+        + "in changedSince, not deleted. Confirmed, stillNewSince lists what is still new after it.",
         clean));
     ((ObjectNode) clean.get("properties")).putObject("since").put("type", "string").put("description",
         "The name of an inventory taken with save: what is new since it (objects created since, also by hooks, called "
@@ -428,15 +441,24 @@ public class McpServer {
     ObjectNode inventory = mapper.createObjectNode();
     inventory.put("type", "object");
     ObjectNode invProps = inventory.putObject("properties");
-    invProps.putObject("library").put("type", "string").put("description", "Library to list (default: the current library)");
+    invProps.putObject("library").put("type", "string").put("description", "Library to list (default: the current "
+        + "library); " + Inventory.NO_LIBRARY + ": only the ifs folder, no library and no sign-on for it");
     invProps.putObject("ifs").put("type", "string").put("description", "An IFS folder to list too (absolute; over SSH: "
-        + "MC on the IBM i lists it, without following symbolic links, up to " + Inventory.MAX_FILES + " files)");
+        + "MC on the IBM i lists it, without following symbolic links, up to " + Inventory.MAX_FILES + " files and as many folders)");
     invProps.putObject("save").put("type", "string").put("description", "Save it under this name in .mc/inventory/, for clean since");
+    invProps.putObject("since").put("type", "string").put("description", "Alone: a saved inventory's name; lists what is "
+        + "new since it in what it listed (library, folder) and deletes nothing, e.g. to check a cleanup");
+    invProps.putObject("from").put("type", "string").put("description", "Alone (with offset, limit): page through a "
+        + "saved inventory as it was saved, without taking a new one");
+    invProps.putObject("offset").put("type", "integer").put("description", "Paging: the first entry of each list in the answer (default 0)");
+    invProps.putObject("limit").put("type", "integer").put("description", "Paging: entries per list in the answer (default "
+        + Inventory.PAGE + "); counts has every list's size, more what is left, and save keeps everything");
     tools.add(tool("inventory",
         "What a library holds now (objects with type, attribute, owner and creation time; source members with their "
-        + "creation time) and, with ifs, what a folder holds. Take one with save before a session and clean since: that "
-        + "name afterwards deletes only what the session added (hooks, called programs and dumps included), after a "
-        + "preview. Reads only.",
+        + "creation and change times) and, with ifs, what a folder holds (files and folders); library " + Inventory.NO_LIBRARY
+        + " lists only the folder. Take one with save before a session and clean since: that name afterwards deletes only "
+        + "what the session added (hooks, called programs and dumps included), after a preview; inventory since: that "
+        + "name lists it without deleting. Answers are paged (counts, more, offset). Reads only.",
         inventory));
     if (parser.isSsh()) {
       ObjectNode cleanRemote = mapper.createObjectNode();
@@ -457,7 +479,9 @@ public class McpServer {
           + "<home>/mc and MC's jar, e.g. at the end of a trial. Only when the user asks. MC there is stopped first; the "
           + "jar stays while another MC server (another project) still runs from it. The next tool that needs the IBM i "
           + "uploads both again (about 10 MB). Objects in the library stay: clean deletes those, or since: an inventory "
-          + "name ends the session in one call (what it added, then MC's files). First call without "
+          + "name ends the session in one call (what it added, then MC's files). The answer is the check: what is "
+          + "still new since the inventory (sinceClean.stillNewSince) and what is left of MC (remains), so no call "
+          + "(which would upload MC again) is needed after it. First call without "
           + "confirm and show the user what would go; call again with confirm: true only if they agree.",
           cleanRemote));
     }
@@ -488,7 +512,14 @@ public class McpServer {
     into.put("type", "string");
     into.putArray("enum").add("reference").add("repo");
     impProps.putObject("refresh").put("type", "boolean")
-        .put("description", "into repo: overwrite files already in the project with the IBM i's current members (default false: kept)");
+        .put("description", "into repo: overwrite files already in the project with the IBM i's current members (default "
+        + "false: kept); with dest: the files already in dest too");
+    impProps.putObject("dest").put("type", "string").put("description", "A folder on this PC the reference copies go to "
+        + "as well, by the same paths (<LIB>/<SRCPF>/...), project-relative or absolute; a file already there stays "
+        + "unless refresh: true. Not with into: repo. Outside the project folder only with confirm: true; never into a "
+        + ".git or ~/.ssh, ~/.gnupg, ~/.aws, ~/.kube");
+    impProps.putObject("confirm").put("type", "boolean").put("description", "Only for a dest outside the project folder: "
+        + "false (default) shows where the sources would go, nothing imported; true imports and copies them there, after the user agreed");
     ObjectNode dry = impProps.putObject("dryRun");
     dry.put("type", "boolean");
     dry.put("description", "true: check what exists and list the files it would write (wouldWrite, notImported); write nothing");
@@ -513,6 +544,11 @@ public class McpServer {
         + "literals, e.g. for a test's setUp). The answer gives the file and the first rows");
     sqlProps.putObject("file").put("type", "string")
         .put("description", "With format: the file name in .mc/results (default: the table or 'result', and the time)");
+    sqlProps.putObject("dest").put("type", "string").put("description", "With format, instead of file: " + DEST_DESCRIPTION.substring("Instead of name: ".length()));
+    sqlProps.putObject("confirm").put("type", "boolean").put("description", "Only for a dest outside the project folder: "
+        + "false (default) shows where it would write, nothing run; true runs the query and writes there, after the user agreed");
+    sqlProps.putObject("bom").put("type", "boolean").put("description", "format csv: true (default) starts the file with "
+        + "the UTF-8 byte order mark Excel needs; false leaves it out (scripts, other tools)");
     sqlProps.putObject("table").put("type", "string")
         .put("description", "format inserts: the table the statements insert into (default: the query's only FROM table, unqualified)");
     ObjectNode generated = sqlProps.putObject("generated");
@@ -997,7 +1033,7 @@ public class McpServer {
     targets.put("type", "array");
     targets.putObject("items").put("type", "string");
     targets.put("description", "Build exactly these targets, in build order, and nothing else (no dependents): NAME, "
-        + "NAME.TYPE (BASE36.SRVPGM) or the target keys impact returns. To rebuild a chain, pass impact's targets and "
+        + "NAME.TYPE (BASE36.SRVPGM; NAME.FILE: any file of that name, DSPF, PF, LF...) or the target keys impact returns. To rebuild a chain, pass impact's targets and "
         + "dependents. Not with files or since");
     ObjectNode minSeverity = props.putObject("minSeverity");
     minSeverity.put("type", "integer");
@@ -1033,13 +1069,9 @@ public class McpServer {
     tool.put("description", description);
     tool.set("inputSchema", inputSchema);
     /* MCP hints: clients can auto-approve read-only tools and confirm destructive ones */
-    boolean destructive = name.equals("build") || name.equals("clean") || name.equals("clean_remote") || name.equals("call_program") || name.equals("copy_rows")
-        || name.equals("upload_file") || name.equals("cancel") || name.equals("run_command") || name.equals("debug_program")
-        || name.equals("screen_open") || name.equals("screen_send")
-        || name.equals("download_file") || name.equals("download_object");  // a confirmed dest replaces a file anywhere
-    boolean writes = destructive || name.equals("import_source");  // it only adds files to the project
+    boolean destructive = !readOnlyMode && DESTRUCTIVE.contains(name);  // a read-only server's tools only read
     ObjectNode annotations = tool.putObject("annotations");
-    annotations.put("readOnlyHint", !writes);
+    annotations.put("readOnlyHint", !destructive);
     annotations.put("destructiveHint", destructive);
     annotations.put("openWorldHint", false);
     return tool;
@@ -1051,6 +1083,10 @@ public class McpServer {
     if (name.equals(CAPABILITIES)) return capabilities(args);
     if (readOnlyMode) return callReadOnly(name, args);
     if (!parser.hasProject() && !WITHOUT_PROJECT.contains(name)) return toolResult(NO_PROJECT, true);
+    if (BEFORE_ON_PC.containsKey(name) && !IBMiDotEnv.isIBMi()) {  // on the IBM i, the PC's side does it
+      ObjectNode before = BEFORE_ON_PC.get(name).apply(args, projectDir());
+      if (before != null) return before;
+    }
     if (ScreenTools.TOOLS.contains(name)) {
       synchronized (screenLock) {
         return ScreenTools.handle(name, args, screenSignOn(), projectDir(), watchFolder(projectDir()));
@@ -1685,31 +1721,81 @@ public class McpServer {
     return toolResult(pretty.writeValueAsString(result), false);
   }
 
-  /* inventory: a library's objects and source members, and an IFS folder's files; saved by name for clean since */
+  /*
+   * inventory: a library's objects and source members, and an IFS folder's files and folders; saved by name for clean
+   * since. library *NONE: only the folder (no sign-on for it). since: what is new since a saved one, deleting nothing.
+   * The answer is paged (offset, limit per list); the saved file has everything.
+   */
   private ObjectNode inventory(JsonNode args) throws Exception {
-    connectWithLibraryList();
-    String library = args.path("library").asText(currentLibrary()).trim().toUpperCase(Locale.ROOT);
-    if (!library.matches("[A-Z0-9#$@_]{1,10}")) return toolResult("'library' is a library name", true);
+    String given = args.path("library").asText("").trim().toUpperCase(Locale.ROOT);
     String folder = args.hasNonNull("ifs") ? args.get("ifs").asText().trim() : null;
-    ObjectNode taken;
+    String since = args.path("since").asText("").trim();
+    String name = args.path("save").asText("").trim();
+    String from = args.path("from").asText("").trim();
+    int offset = Math.max(0, args.path("offset").asInt(0));
+    int limit = Math.max(1, Math.min(Inventory.MAX_FILES, args.path("limit").asInt(Inventory.PAGE)));
+    if (!name.isEmpty() && offset > 0) {
+      return toolResult("save takes a new inventory: page through the saved one with from: \"" + name + "\" and offset", true);
+    }
+    ObjectNode answer;
     try {
-      taken = Inventory.take(readOnlyConnection(), library, folder);
-      String name = args.path("save").asText("").trim();
-      if (!name.isEmpty()) {
-        Inventory.save(projectDir(), name, taken);
-        taken.put("saved", Inventory.FOLDER + "/" + name + ".json");
-        taken.put("next", "clean with since: \"" + name + "\" lists what is new since this one, to delete it");
+      if (!from.isEmpty()) {
+        if (!name.isEmpty() || !since.isEmpty() || !given.isEmpty() || folder != null) {
+          return toolResult("from reads a saved inventory as it is: give it alone (with offset, limit)", true);
+        }
+        answer = (ObjectNode) Inventory.load(projectDir(), from);
+        answer.put("saved", Inventory.FOLDER + "/" + from + ".json");
+      } else if (!since.isEmpty()) {
+        if (!name.isEmpty() || !given.isEmpty() || folder != null) {
+          return toolResult("since compares with what that inventory listed: give it alone (save, library and ifs take a new one)", true);
+        }
+        JsonNode before = Inventory.load(projectDir(), since);
+        String library = before.path("library").asText(null);
+        String listed = before.path("ifs").path("folder").asText(null);
+        answer = mapper.createObjectNode();
+        answer.put("since", since + " (" + before.path("taken").asText() + ")");
+        if (library != null) answer.put("library", library);
+        if (listed != null) answer.put("folder", listed);
+        answer.setAll(Inventory.diff(before, Inventory.takeAgain(library != null ? reads() : null, library, listed)));
+        answer.put("next", "Nothing was deleted: this is what is new since " + since + " (existedBefore: there before, "
+            + "created again; changedMembers: there before, changed). clean with since: \"" + since + "\" deletes it, after a preview.");
+      } else {
+        boolean noLibrary = given.equals(Inventory.NO_LIBRARY);
+        if (noLibrary && folder == null) return toolResult("library " + Inventory.NO_LIBRARY + " lists only the IFS folder: give ifs too", true);
+        Connection reads = noLibrary ? null : reads();
+        String library = noLibrary ? null : given.isEmpty() ? currentLibrary() : given;
+        if (library != null && !library.matches("[A-Z0-9#$@_]{1,10}")) return toolResult("'library' is a library name or " + Inventory.NO_LIBRARY, true);
+        try {
+          answer = Inventory.take(reads, library, folder);
+        } catch (NoSuchFileException e) {
+          return toolResult("No folder " + e.getMessage() + " on the IBM i (or this user cannot see it)", true);
+        }
+        if (!name.isEmpty()) {
+          Inventory.save(projectDir(), name, answer);
+          answer.put("saved", Inventory.FOLDER + "/" + name + ".json");
+          answer.put("next", "clean with since: \"" + name + "\" lists what is new since this one, to delete it; inventory "
+              + "with since: \"" + name + "\" only lists it");
+        }
       }
     } catch (IllegalArgumentException | NoSuchFileException e) {
       return toolResult(e.getMessage(), true);
     }
-    return toolResult(pretty.writeValueAsString(taken), false);
+    return toolResult(pretty.writeValueAsString(Inventory.page(answer, offset, limit)), false);
+  }
+
+  /* The read-only connection, the library list set */
+  private Connection reads() throws Exception {
+    connectWithLibraryList();
+    return readOnlyConnection();
   }
 
   /* clean since: the entries each preview listed, by inventory name; a confirm deletes only those */
   private final Map<String, Set<String>> cleanPreviews = new ConcurrentHashMap<String, Set<String>>();
 
-  /* clean since: what is new in the current library (and the inventory's folder) since an inventory */
+  /*
+   * clean since: what is new in the current library (and the inventory's folder) since an inventory; an inventory of
+   * only a folder (library *NONE) cleans only there, without a sign-on. Confirmed, it lists what is still new after.
+   */
   private ObjectNode cleanSince(JsonNode args) throws Exception {
     String name = args.path("since").asText("").trim();
     JsonNode before;
@@ -1718,28 +1804,34 @@ public class McpServer {
     } catch (IllegalArgumentException e) {
       return toolResult(e.getMessage(), true);
     }
-    connectWithLibraryList();
-    String curlib = currentLibrary();
-    String library = before.path("library").asText();
-    if (!library.equalsIgnoreCase(curlib) || protectedLibs().stream().anyMatch(p -> p.trim().equalsIgnoreCase(library))) {
-      return toolResult("clean since deletes only in the current library (" + curlib + "), when it is not in protectedLibs: "
-          + "inventory " + name + " is of " + library, true);
+    String library = before.path("library").asText(null);
+    String user = System.getProperty("user.name");  // the IBM i job's user, where folders are cleaned
+    if (library != null) {
+      connectWithLibraryList();
+      String curlib = currentLibrary();
+      if (!library.equalsIgnoreCase(curlib) || protectedLibs().stream().anyMatch(p -> p.trim().equalsIgnoreCase(library))) {
+        return toolResult("clean since deletes only in the current library (" + curlib + "), when it is not in protectedLibs: "
+            + "inventory " + name + " is of " + library, true);
+      }
+      user = system.getUserId();
     }
     String folder = before.path("ifs").path("folder").asText(null);
-    ObjectNode now = Inventory.take(connection, library, folder);
+    ObjectNode now = Inventory.takeAgain(connection, library, folder);
     JsonNode added = Inventory.diff(before, now);
     Map<String, String> fileOwners = new LinkedHashMap<String, String>();
     for (JsonNode o : now.path("objects")) if ("*FILE".equals(o.path("type").asText())) fileOwners.put(o.path("name").asText(), o.path("owner").asText());
     boolean truncated = before.path("ifs").path("truncated").asBoolean(false) || now.path("ifs").path("truncated").asBoolean(false);
-    String user = system.getUserId();
     boolean confirmed = args.path("confirm").asBoolean(false);
     ObjectNode result = mapper.createObjectNode();
-    result.put("library", library);
+    if (library != null) result.put("library", library);
+    if (folder != null) result.put("folder", folder);
     result.put("since", name + " (" + before.path("taken").asText() + ")");
     result.put("confirmed", confirmed);
     ArrayNode objects = result.putArray(confirmed ? "deleted" : "wouldDelete");
     ArrayNode members = result.putArray(confirmed ? "membersRemoved" : "membersWouldRemove");
     ArrayNode files = result.putArray(confirmed ? "filesDeleted" : "filesWouldDelete");
+    ArrayNode folders = result.putArray(confirmed ? "foldersDeleted" : "foldersWouldDelete");
+    ArrayNode existed = result.putArray("existedBefore");  // in the lists above: there before, created again since
     ArrayNode failed = result.putArray("notDeleted");
     Set<String> keep = new HashSet<String>();  // what the user keeps (another session's, say): as the preview names it
     for (JsonNode k : args.path("keep")) keep.add(k.asText().trim().toUpperCase(Locale.ROOT));
@@ -1762,6 +1854,7 @@ public class McpServer {
       else if (!confirmed || runCl(command, failed, label)) {
         objects.add(label);
         listed.add(label);
+        if (o.has("existedBefore")) existed.add(label + " (created " + o.path("existedBefore").asText() + ")");
       }
     }
     for (JsonNode m : added.path("members")) {
@@ -1774,11 +1867,15 @@ public class McpServer {
       else if (!confirmed || runCl("RMVM FILE(" + library + "/" + m.path("file").asText() + ") MBR(" + m.path("member").asText() + ")", failed, label)) {
         members.add(label);
         listed.add(label);
+        if (m.has("existedBefore")) existed.add(label + " (created " + m.path("existedBefore").asText() + ")");
       }
     }
+    /* There before, rewritten in place (a compile's EVFEVENT member): said, never deleted */
+    ArrayNode changed = result.putArray("changedSince");
+    for (JsonNode m : added.path("changedMembers")) changed.add(m.path("file").asText() + "(" + m.path("member").asText() + ") changed " + m.path("changed").asText());
     if (truncated) {
-      failed.add("files in " + folder + ": the inventory or the folder now has over " + Inventory.MAX_FILES + " files, so "
-          + "what is new cannot be told apart: none deleted");
+      failed.add("files in " + folder + ": " + String.join("; ", Inventory.texts(added.path("incomplete")))
+          + ", so what is new there cannot be told apart: none deleted");
     }
     for (JsonNode f : truncated ? mapper.createArrayNode() : added.path("files")) {
       String path = f.path("path").asText();
@@ -1787,7 +1884,7 @@ public class McpServer {
         failed.add(path + ": kept (keep)");
         continue;
       }
-      if (!Inventory.deletable(f, folder, user)) {
+      if (!Inventory.deletable(f, folder, user, false)) {
         failed.add(path + ": not this user's, or not inside " + folder);
         continue;
       }
@@ -1803,15 +1900,68 @@ public class McpServer {
         failed.add(path + ": " + e.getMessage());
       }
     }
-    if (confirmed) cleanPreviews.remove(name);
-    else cleanPreviews.put(name, listed);
-    if (!confirmed) {
-      result.put("next", objects.size() + members.size() + files.size() == 0 ? "Nothing to delete."
+    /* New folders, deepest first, each only when all it holds goes too (a folder is deleted only empty) */
+    Set<String> going = new HashSet<String>();
+    for (JsonNode f : files) going.add(f.asText());
+    List<JsonNode> newFolders = new ArrayList<JsonNode>();
+    if (!truncated) for (JsonNode f : added.path("folders")) newFolders.add(f);
+    newFolders.sort((x, y) -> y.path("path").asText().length() - x.path("path").asText().length());
+    for (JsonNode f : newFolders) {
+      String path = f.path("path").asText();
+      if ((path + "/").startsWith(own)) continue;
+      String holds = heldBack(path, now, going);
+      if (keep.contains(path.toUpperCase(Locale.ROOT))) failed.add(path + ": kept (keep)");
+      else if (holds != null) failed.add(path + ": stays, it holds " + holds);
+      else if (!Inventory.deletable(f, folder, user, true)) failed.add(path + ": not this user's, or not inside " + folder);
+      else if (confirmed && !previewed.contains(path)) failed.add(path + ": new since the preview, not in it");
+      else {
+        try {
+          if (confirmed) Files.delete(Paths.get(path));
+          folders.add(path);
+          listed.add(path);
+          going.add(path);
+        } catch (Exception e) {
+          failed.add(path + ": " + e.getMessage());
+        }
+      }
+    }
+    if (added.has("foldersNotCompared")) result.put("foldersNotCompared", added.path("foldersNotCompared").asText());
+    if (confirmed) {
+      cleanPreviews.remove(name);
+      /* What is still new now: the check after the clean, nothing to call for it; what was deleted stays said if it fails */
+      try {
+        JsonNode after = Inventory.diff(before, Inventory.takeAgain(connection, library, folder));
+        ObjectNode still = result.putObject("stillNewSince");
+        for (String list : new String[] { "objects", "members", "files", "folders" }) {
+          ArrayNode labels = still.putArray(list);
+          for (JsonNode e : after.path(list)) labels.add(e.has("path") ? e.path("path").asText()
+              : e.has("member") ? e.path("file").asText() + "(" + e.path("member").asText() + ")" : e.path("name").asText() + " " + e.path("type").asText());
+        }
+        if (after.has("incomplete")) still.set("incomplete", after.get("incomplete"));
+      } catch (Exception e) {
+        result.put("verificationError", "the check after the clean did not run, so what is still new is not known: " + e.getMessage());
+      }
+    } else {
+      cleanPreviews.put(name, listed);
+      result.put("next", objects.size() + members.size() + files.size() + folders.size() == 0 ? "Nothing to delete."
           : "Nothing deleted yet. Show this list to the user: what is new may also be another session's or job's (same "
-            + "user, same library). If they agree, call clean again with since and confirm: true, and keep: [the entries "
-            + "as listed here] for what stays.");
+            + "user, same library), and existedBefore names what was there before the session and was created again (a "
+            + "rebuilt object, a rewritten EVFEVENT member): deleting removes it. If they agree, call clean again with "
+            + "since and confirm: true, and keep: [the entries as listed here] for what stays.");
     }
     return toolResult(pretty.writeValueAsString(result), false);
+  }
+
+  /* A file or folder below a folder that is not going with it, named; null when everything in it goes */
+  private static String heldBack(String folder, JsonNode now, Set<String> going) {
+    String inside = folder + "/";
+    for (String list : new String[] { "files", "folders" }) {
+      for (JsonNode e : now.path("ifs").path(list)) {
+        String path = e.path("path").asText();
+        if (path.startsWith(inside) && !going.contains(path)) return path;
+      }
+    }
+    return null;
   }
 
   /* One CL command on the build connection; false (and why in 'failed') when it failed */
@@ -2642,6 +2792,7 @@ public class McpServer {
         : notImported.size() > 0 ? "Some sources were not imported: see notImported. The rest was imported."
         : intoRepo ? "The imported sources are build targets now; plan shows what a build would compile."
         : "Read the copies under .mc/sources/.");
+    if (!IBMiDotEnv.isIBMi()) ImportDest.copy(args, result, project);  // over SSH the PC's side copies them
     return toolResult(pretty.writeValueAsString(result), false);
   }
 

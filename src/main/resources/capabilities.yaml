@@ -78,10 +78,27 @@ areas:
         what: what a session added, then delete only that
         needs: [snapshot library, what changed in the library, leftovers, undo session, inventory, list library objects, que quedo en la libreria]
         tool: inventory
-        args: [library, ifs, save]
-        see: [clean]
+        args: [library, ifs, save, since]
+        see: [clean, clean_remote]
         example: {save: "before"}
-        limits: "clean with since: the inventory's name previews and deletes what is new since it."
+        limits: "clean with since: the inventory's name previews and deletes what is new since it (also new empty IFS folders); what was there before and was created again or rewritten (EVFEVENT) is named, not taken for new. Confirmed, it lists what is still new."
+      - id: verify-cleanup
+        what: check a cleanup, list an IFS folder
+        needs: [verify cleanup, check the cleanup, what is left, list ifs folder, folder contents, ls a folder, files in a folder, verificar limpieza, listar carpeta]
+        tool: inventory
+        args: [since, library, ifs, offset, limit]
+        see: [clean_remote]
+        example: {library: "*NONE", ifs: "/home/USER1/app"}
+        limits: "since: a saved inventory's name lists what is still new, deleting nothing. clean_remote's own answer is the check after it (stillNewSince, remains): a call after clean_remote uploads MC again."
+      - id: clean-remote
+        what: end a trial, delete MC's own files on the IBM i
+        needs: [clean up the ibm i, remove mc from the ibm i, end the trial, delete the uploaded copy, remove the jar, cleanup after the session, limpiar el ibm i, borrar mc del ibm i]
+        tool: clean_remote
+        args: [since, keep, confirm]
+        see: [inventory, clean]
+        example: {since: "before"}
+        cli: "--clean-remote --remote"
+        limits: "Only over SSH (--mcp --ssh). since: what the session added first, then MC's copy and jar; the answer says what is left, so no call is needed after it."
       - id: compare-libraries
         what: whole libraries side by side
         needs: [compare two libraries, diff libraries, library differences, comparar librerias]
@@ -106,8 +123,9 @@ areas:
         what: bring source members from the IBM i into the repository
         needs: [import sources, source members to git, export members, download source code, traer fuentes]
         tool: import_source
-        args: [objects, members, into]
+        args: [objects, members, into, dest]
         cli: "--import LIB/SRCPF -o repo"
+        limits: "dest: a folder on this PC the reference copies go to as well (outside the project with confirm: true)."
       - id: find-source
         what: where an object was compiled from
         needs: [source of a program, which member, compiled from, external programs, donde esta el fuente]
@@ -126,9 +144,9 @@ areas:
     entries:
       - id: sql
         what: read-only Db2 query; the whole result as csv, json, md or inserts
-        needs: [query a table, select, catalog views, export rows to csv, rows to json, consultar tabla, sql]
+        needs: [query a table, select, catalog views, export rows to csv, rows to json, csv without bom, query result to a folder, consultar tabla, sql]
         tool: sql
-        args: [statement, format, maxRows, set, connection]
+        args: [statement, format, dest, bom, maxRows, set, connection]
         example: {statement: "SELECT * FROM QSYS2.SYSTABLES FETCH FIRST 5 ROWS ONLY"}
         cli: "--sql \"VALUES 1\""
       - id: find-object
@@ -181,10 +199,10 @@ areas:
         limits: "One call does DLTF, CRTSAVF, SAVOBJ, the download and DLTF: the save file is MC's own in QTEMP, deleted even when a step fails."
       - id: upload
         what: a file or an archive to an IFS folder
-        needs: [upload file, deploy bundle, zip extract, unzip, untar, tar.gz, unpack an archive, copy to ifs, subir archivo, descomprimir]
+        needs: [upload file, upload a file outside the project, deploy bundle, zip extract, unzip, untar, tar.gz, unpack an archive, copy to ifs, subir archivo, descomprimir]
         tool: upload_file
         args: [file, to, extract, confirm]
-        spec: "uploadFolders: [/home/USER1/app]"
+        spec: "uploadFolders: [/home/USER1/app] (where on the IBM i); uploadSources: [/path/on/pc] (folders outside the project files may come from)"
       - id: restore-object
         what: restore a save file on the IBM i
         needs: [restore objects, rstobj, load save file, restaurar objetos]
@@ -215,7 +233,7 @@ areas:
         args: [program, breakpoints, variables]
       - id: spool
         what: spooled files (listings, RPGUNIT, QPJOBLOG)
-        needs: [spooled file, printer output, compile listing, qpjoblog, spool]
+        needs: [spooled file, printer output, compile listing, listing, listado de compilacion, qpjoblog, spool]
         tool: spool
         args: [file, job, list]
       - id: joblog

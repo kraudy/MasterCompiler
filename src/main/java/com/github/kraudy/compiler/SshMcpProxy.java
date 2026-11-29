@@ -28,6 +28,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
@@ -105,7 +106,7 @@ public class SshMcpProxy {
   });
   private volatile ReadOnlyConnections.Router router;  // calls for the spec's read-only connections
   private SignOnGuard.Target buildTarget;      // the build connection's sign-on
-  private final Set<String> pendingImports = java.util.concurrent.ConcurrentHashMap.newKeySet();  // import_source call ids  // VS Code closed the session: the remote end stopping is expected
+  private final Map<String, JsonNode> pendingImports = new java.util.concurrent.ConcurrentHashMap<String, JsonNode>();  // import_source arguments, by call id  // VS Code closed the session: the remote end stopping is expected
 
   public SshMcpProxy(ArgParser parser) {
     this.parser = parser;
@@ -1029,6 +1030,12 @@ public class SshMcpProxy {
       }
       ObjectNode args = params.has("arguments") && params.get("arguments").isObject()
           ? (ObjectNode) params.get("arguments") : params.putObject("arguments");
+      BiFunction<JsonNode, File, ObjectNode> before = McpServer.BEFORE_ON_PC.get(params.path("name").asText());
+      ObjectNode refused = before != null ? before.apply(args, McpServer.folderOf(project)) : null;  // dest: an error or a preview
+      if (refused != null) {
+        sendResult(request.get("id"), refused);
+        return null;
+      }
       ObjectNode answer = router.handle(params.path("name").asText(), args);
       if (answer != null) {
         sendResult(request.get("id"), answer);
@@ -1337,7 +1344,7 @@ public class SshMcpProxy {
       }
       if (tool.equals("import_source")) {
         sync(projectFiles(project), true);  // "repo" keeps files already there: the IBM i copy must be current
-        pendingImports.add(request.path("id").toString());
+        pendingImports.put(request.path("id").toString(), request.path("params").path("arguments"));
         return line;
       }
       if (!tool.equals("build") && !tool.equals("plan") && !tool.equals("impact")) return line;
@@ -1485,7 +1492,8 @@ public class SshMcpProxy {
   String afterImport(String line) {
     try {
       JsonNode response = mapper.readTree(line);
-      if (!pendingImports.remove(response.path("id").toString())) return line;
+      JsonNode args = pendingImports.remove(response.path("id").toString());
+      if (args == null) return line;
       JsonNode result = response.path("result");
       if (result.path("isError").asBoolean(false)) return line;
       JsonNode report = mapper.readTree(result.path("content").path(0).path("text").asText("{}"));
@@ -1504,6 +1512,7 @@ public class SshMcpProxy {
       /* Paths in the report are the PC's: that is where the agent reads them */
       ((ObjectNode) report).put("projectFolder", project.getAbsolutePath());
       ((ObjectNode) report).put("downloadedToThisPC", downloaded);
+      ImportDest.copy(args, (ObjectNode) report, project);  // dest: a folder on this PC too
       ((ObjectNode) result.path("content").path(0)).put("text",
           new com.fasterxml.jackson.databind.ObjectMapper().enable(com.fasterxml.jackson.databind.SerializationFeature.INDENT_OUTPUT)
               .writeValueAsString(report));
@@ -1860,14 +1869,33 @@ public class SshMcpProxy {
     return null;
   }
 
+  /* Tries of java -version: a first start on a busy IBM i can fail once (a slow JVM, a channel refused) */
+  static final int JAVA_TRIES = 3;
+  static final long JAVA_RETRY_MILLIS = 2000;
+
   /* MC is compiled for Java 8: say clearly when java is missing or older on the IBM i; returns its version line */
   static String checkRemoteJava(SshTarget ssh) {
     String javaCommand = env("MC_REMOTE_JAVA", REMOTE_JAVA);
-    String out = ssh.execQuiet(javaCommand + " -version");
-    java.util.regex.Matcher found = out == null ? null
-        : java.util.regex.Pattern.compile("version \"(\\d+)(?:\\.(\\d+))?").matcher(out);
-    if (found == null || !found.find()) {
-      throw new IllegalStateException("Java does not run on the IBM i at " + javaCommand + " (MC_REMOTE_JAVA changes the path). "
+    java.util.regex.Pattern version = java.util.regex.Pattern.compile("version \"(\\d+)(?:\\.(\\d+))?");
+    String out = null;
+    java.util.regex.Matcher found = null;
+    for (int attempt = 1; attempt <= JAVA_TRIES; attempt++) {
+      out = ssh.execQuiet(javaCommand + " -version");
+      found = out == null ? null : version.matcher(out);
+      if (found != null && found.find()) break;
+      found = null;
+      if (attempt < JAVA_TRIES) {
+        logger.info("{} -version did not answer on the IBM i (try {} of {}): trying again", javaCommand, attempt, JAVA_TRIES);
+        try {
+          Thread.sleep(JAVA_RETRY_MILLIS);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          break;
+        }
+      }
+    }
+    if (found == null) {
+      throw new IllegalStateException("Java does not run on the IBM i at " + javaCommand + " (" + JAVA_TRIES + " tries; MC_REMOTE_JAVA changes the path). "
           + "Install an OpenJDK 8 or newer for PASE (or IBM Java, 5733-SC1) and start again.");
     }
     int first = Integer.parseInt(found.group(1));

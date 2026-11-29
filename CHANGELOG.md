@@ -3,6 +3,36 @@
 What changed in each release, for people updating MasterCompiler (MC) and for agents reading the setup guide.
 Download any release from https://github.com/kraudy/MasterCompiler/releases.
 
+## v0.3.53
+
+- `inventory` lists an IFS folder's folders too, and members' change times. `library: "*NONE"` lists only the `ifs`
+  folder (no library, no sign-on for it). `since: NAME` alone lists what is new since a saved inventory and deletes
+  nothing, e.g. to check a cleanup. Answers are paged: `counts` has each list's size, `more` what is left, `offset`
+  and `limit` (default 200 per list) page through; `from: NAME` pages a saved inventory as it was saved (`save`
+  with `offset` is refused: it would take a new one). A comparison that cannot be complete (a listing cut at 5000,
+  the folder now a symbolic link or gone) says so in `incomplete`, and nothing in that folder is deleted.
+- `clean` with `since` (and `clean_remote` with `since`) also deletes the empty IFS folders made since the
+  inventory, deepest first, and never one that still holds something not going. What was there before and was
+  created again (a rebuilt object, an EVFEVENT member a compile replaced) is named in `existedBefore`; members there
+  before and rewritten in place are listed in `changedSince` and not deleted. Confirmed, `stillNewSince` lists what
+  is still new after it. An inventory of only a folder cleans only there.
+- `clean_remote`'s answer is the check after it: `sinceClean.stillNewSince` and `remains` say what is left, so no
+  call (which would upload MC again) is needed to verify the cleanup.
+- `sql` with `format` takes `dest` (a file or folder on the PC; outside the project only with `confirm: true`, a
+  preview first and the query not run) and `bom: false` for a csv without the UTF-8 byte order mark (still on by
+  default, for Excel). `import_source` takes `dest`: a folder the reference copies go to as well, by the same paths;
+  outside the project only with `confirm: true`. Both write exactly where the dest was checked before they ran
+  (a symbolic link changed meanwhile: nothing is written), and are marked destructive in their MCP hints, as the
+  downloads are.
+- `build` and `plan` `targets` (and `--target`) take `NAME.FILE` for any file of that name (DSPF, PF, LF, PRTF,
+  TABLE, VIEW); an unknown type lists the valid ones.
+- Over `--ssh`, the first start retries `java -version` (3 tries) before saying Java does not run on the IBM i.
+- `capabilities`: new entries for `clean_remote` and for checking a cleanup or listing an IFS folder; `uploadSources`
+  in the upload entry; "listado de compilacion" finds `spool`. The MCP instructions ask to check each item of a
+  feedback or wishlist with `capabilities` before proposing it.
+- `--help`: listing every tool through `--rpc --script -` works without `--mcp`; `--rpc --ssh --script -` lists the
+  SSH server's tools, with `clean_remote`.
+
 ## v0.3.52
 
 - A model can see what MC already does. A new `capabilities` tool takes a need in plain words (English or Spanish)
