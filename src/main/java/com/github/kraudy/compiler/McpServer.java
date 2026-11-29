@@ -48,9 +48,13 @@ import io.github.theprez.dotenv_ibmi.IBMiDotEnv;
 public class McpServer {
   private static final Logger logger = LoggerFactory.getLogger(McpServer.class);
   private static final String DEFAULT_PROTOCOL = "2025-06-18";
-  private static final String DEST_DESCRIPTION = "Instead of name: where on this PC, a path in the project folder "
-      + "(project-relative or absolute; a folder: the file goes in it under its default name), its folders made, e.g. "
-      + "out/app.savf. Not in .git, never outside the project. Replaces a file there (replaced: true)";
+  private static final String DEST_DESCRIPTION = "Instead of name: where on this PC (project-relative or absolute; a "
+      + "folder: the file goes in it under its default name), its folders made, e.g. out/app.savf. Replaces a file there "
+      + "(replaced: true). Outside the project folder only with confirm: true; never into a .git or ~/.ssh, ~/.gnupg, "
+      + "~/.aws, ~/.kube";
+  private static final String DOWNLOAD_CONFIRM = "Only for a dest outside the project folder: false (default) shows "
+      + "where it would write and what it replaces, nothing downloaded; true writes there, after the user agreed "
+      + "(logged in .mc/downloads.log)";
 
   private final ArgParser parser;
   private final ObjectMapper mapper = new ObjectMapper();
@@ -677,6 +681,7 @@ public class McpServer {
     downloadProps.putObject("toCcsid").put("type", "integer").put("description", "Convert the text to this CCSID "
         + "first (a member: default 1208; a path: only when given, else byte for byte)");
     downloadProps.putObject("dest").put("type", "string").put("description", DEST_DESCRIPTION);
+    downloadProps.putObject("confirm").put("type", "boolean").put("description", DOWNLOAD_CONFIRM);
     downloadProps.putObject("name").put("type", "string").put("description", "File name in .mc/results/ (default: the same "
         + "name; a member's: its name in lower case with .txt)");
     tools.add(tool("download_file",
@@ -698,6 +703,7 @@ public class McpServer {
     objectProps.putObject("type").put("type", "string").put("description", "Object types to save, e.g. *FILE, *DTAARA, "
         + "or several: \"*FILE *DTAARA\"; *ALL for every object of that name (default " + ObjectDownload.DEFAULT_TYPES + ")");
     objectProps.putObject("dest").put("type", "string").put("description", DEST_DESCRIPTION);
+    objectProps.putObject("confirm").put("type", "boolean").put("description", DOWNLOAD_CONFIRM);
     objectProps.putObject("dataCompression").put("type", "string").put("description", "SAVOBJ DTACPR: one of "
         + ObjectDownload.COMPRESSION + " (default: SAVOBJ's); *NO keeps the save file's bytes the same for the same objects");
     objectProps.putObject("name").put("type", "string").put("description", "File name in .mc/results/ (default "
@@ -991,9 +997,9 @@ public class McpServer {
     /* MCP hints: clients can auto-approve read-only tools and confirm destructive ones */
     boolean destructive = name.equals("build") || name.equals("clean") || name.equals("clean_remote") || name.equals("call_program") || name.equals("copy_rows")
         || name.equals("upload_file") || name.equals("cancel") || name.equals("run_command") || name.equals("debug_program")
-        || name.equals("screen_open") || name.equals("screen_send");
-    boolean writes = destructive || name.equals("import_source") || name.equals("download_file")
-        || name.equals("download_object");  // they only add files to the project
+        || name.equals("screen_open") || name.equals("screen_send")
+        || name.equals("download_file") || name.equals("download_object");  // a confirmed dest replaces a file anywhere
+    boolean writes = destructive || name.equals("import_source");  // it only adds files to the project
     ObjectNode annotations = tool.putObject("annotations");
     annotations.put("readOnlyHint", !writes);
     annotations.put("destructiveHint", destructive);
@@ -2405,16 +2411,23 @@ public class McpServer {
       }
       return toolResult(pretty.writeValueAsString(copy), false);
     }
+    FileDownload.Destination to;
+    try {
+      to = FileDownload.destination(args, projectDir());  // every argument checked before connecting
+    } catch (IllegalArgumentException e) {
+      return toolResult(e.getMessage(), true);
+    }
+    ObjectNode preview = to.preview();
+    if (preview != null) return toolResult(pretty.writeValueAsString(preview), false);
     connect();
     connections.beforeService(HostConnections.Purpose.FILES);
     try {
-      if (!staged) return toolResult(pretty.writeValueAsString(FileDownload.handle(args, projectDir(), FileDownload.over(system))), false);
+      if (!staged) return toolResult(pretty.writeValueAsString(FileDownload.handle(args, to, FileDownload.over(system))), false);
       String home = "/home/" + system.getUserId();  // a folder of this user's: the copy is not readable by all meanwhile
       if (!new IFSFile(system, home).isDirectory()) return toolResult("A download with 'object', 'member' or 'toCcsid' copies into " + home + ", which does not exist", true);
-      FileDownload.destination(args, projectDir(), FileDownload.staging(args, "/check").name);  // before anything runs there
       String copy = stageDownload(args, home);
       try {
-        return toolResult(pretty.writeValueAsString(FileDownload.handleStaged(args, copy, projectDir(), FileDownload.over(system))), false);
+        return toolResult(pretty.writeValueAsString(FileDownload.handleStaged(args, copy, to, FileDownload.over(system))), false);
       } finally {
         new IFSFile(system, copy).delete();
       }

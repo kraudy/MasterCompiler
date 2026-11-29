@@ -6,11 +6,18 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.DirectoryStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.SecureRandom;
 import java.sql.Timestamp;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,6 +26,9 @@ import java.util.Map;
 import java.util.function.BiFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -33,8 +43,8 @@ import com.jcraft.jsch.SftpATTRS;
  * Over SSH through the session's SFTP channel (no new sign-on); otherwise through the file host server, as --fetch.
  * A member, a stream file wanted in another CCSID (toCcsid), or an object (download_object: a save file of it), is
  * first copied into a stream file by MC's IBM i job (the one run_command runs in, so QTEMP is that job's), with the
- * commands STAGES has for it; that copy is downloaded and deleted. It only writes below .mc/results/ (and that copy),
- * so it needs no confirm.
+ * commands STAGES has for it; that copy is downloaded and deleted. In the project folder (.mc/results/ or a 'dest'
+ * there) it needs no confirm; a 'dest' outside it does, and is logged in .mc/downloads.log.
  */
 final class FileDownload {
 
@@ -46,6 +56,7 @@ final class FileDownload {
 
   static final long MAX_BYTES = 512L * 1024 * 1024;
   private static final ObjectMapper mapper = new ObjectMapper();
+  private static final Logger logger = LoggerFactory.getLogger(FileDownload.class);
 
   /*
    * How a copy is made in MC's job: its commands, in order; the command that removes what the first one made, run
@@ -165,13 +176,14 @@ final class FileDownload {
     return folder + "/" + STAGED_PREFIX + Long.toHexString(new SecureRandom().nextLong() & Long.MAX_VALUE) + ".txt";
   }
 
-  /* The copy made at 'staged', downloaded under 'name' or to 'dest' (the default name: the Staging's) */
-  static ObjectNode handleStaged(JsonNode args, String staged, File project, Source source) throws Exception {
+  /* The copy made at 'staged', downloaded to 'to' */
+  static ObjectNode handleStaged(JsonNode args, String staged, Destination to, Source source) throws Exception {
     Staging how = staging(args, staged);
-    ObjectNode result = download(staged, destination(args, project, how.name), project, source);
+    ObjectNode result = download(staged, to, source);
     if (!how.fromKey.equals("path")) result.remove("path");  // the copy's path: what was copied replaces it
     result.put(how.fromKey, how.from);
     result.put("note", how.note);
+    to.log(how.fromKey, how.from, result);
     return result;
   }
 
@@ -187,77 +199,220 @@ final class FileDownload {
   }
 
   static ObjectNode handle(JsonNode args, File project, Source source) throws Exception {
+    return handle(args, destination(args, project), source);
+  }
+
+  static ObjectNode handle(JsonNode args, Destination to, Source source) throws Exception {
     String path = args.path("path").asText("").trim();
     checkPath(path);
-    return download(path, destination(args, project, DataFetch.fileName(path)), project, source);
+    ObjectNode result = download(path, to, source);
+    to.log("path", path, result);
+    return result;
+  }
+
+  /* The local file's default name: what the copy is called, or the stream file's own name; args checked here */
+  static String defaultName(JsonNode args) {
+    if (stageKind(args) != null) return staging(args, "/check").name;
+    String path = args.path("path").asText("").trim();
+    checkPath(path);
+    return DataFetch.fileName(path);
+  }
+
+  /* Folders below the user's home a download never goes into, even confirmed: keys and credentials */
+  static final List<String> NEVER_INTO = Arrays.asList(".ssh", ".gnupg", ".aws", ".kube");
+
+  /*
+   * Where a download goes on this PC, worked out (and every argument checked) before anything runs or connects:
+   * .mc/results/<name>; or 'dest' (a file, or a folder it goes into under its default name), project-relative or
+   * absolute. The folders' symbolic links are followed once, here, and the file goes to that path; its own name is
+   * not followed (a link there is replaced, as any file). Outside the project folder only with confirm: true (else a
+   * preview); never into a .git, nor the user's NEVER_INTO folders, nor over what is not a file. Checked again
+   * before its folders are made, after, and before the file is put there.
+   */
+  static Destination destination(JsonNode args, File project) throws IOException {
+    String defaultName = defaultName(args);
+    if (!args.hasNonNull("dest")) {
+      Path file = new File(resultsFolder(project), checkName(args.path("name").asText(defaultName))).toPath();
+      Destination to = new Destination(project, null, file, false, args);
+      to.check();
+      return to;
+    }
+    if (args.hasNonNull("name")) throw new IllegalArgumentException("Give 'name' (a file in .mc/results/) or 'dest' (a path), not both");
+    String given = args.get("dest").asText("").trim();
+    if (given.isEmpty() || given.indexOf('\0') >= 0) throw new IllegalArgumentException("'dest' is a path on this PC, e.g. out/app.savf");
+    File named = new File(given).isAbsolute() ? new File(given) : new File(project, given);
+    if (named.isDirectory() || given.endsWith("/") || given.endsWith("\\")) named = new File(named, checkName(defaultName));
+    Path normal = named.getAbsoluteFile().toPath().normalize();
+    Path folder = resolved(normal.getParent());
+    if (folder == null) throw new IllegalArgumentException("'dest' has no folder on this PC: " + given);
+    refuseUnsafe(normal);
+    Destination to = new Destination(project, given, folder.resolve(normal.getFileName()), !folder.startsWith(real(project)), args);
+    to.check();
+    return to;
+  }
+
+  /* A folder with its symbolic links followed: the nearest one that exists, real, and the rest as named; null when none */
+  private static Path resolved(Path folder) throws IOException {
+    Path existing = folder;
+    while (existing != null && !Files.exists(existing)) existing = existing.getParent();
+    return existing == null ? null : existing.toRealPath().resolve(existing.relativize(folder)).normalize();
   }
 
   /*
-   * Where a download goes on this PC: 'dest' (a file, or a folder it goes into under its default name), project-relative
-   * or absolute, inside the project folder and not in .git, also once symbolic links are followed; else
-   * .mc/results/<name>. Checked before anything runs on the IBM i; nothing is created here but .mc/results.
+   * Never a .git (a folder, or a worktree's .git file) nor the user's key folders. A name's trailing dots and blanks
+   * do not count: Windows drops them (.git. is .git there)
    */
-  static File destination(JsonNode args, File project, String defaultName) throws IOException {
-    if (!args.hasNonNull("dest")) return new File(resultsFolder(project), checkName(args.path("name").asText(defaultName)));
-    if (args.hasNonNull("name")) throw new IllegalArgumentException("Give 'name' (a file in .mc/results/) or 'dest' (a path), not both");
-    String given = args.get("dest").asText("").trim();
-    if (given.isEmpty() || given.indexOf('\0') >= 0) throw new IllegalArgumentException("'dest' is a path in the project folder, e.g. out/app.savf");
-    Path root = real(project);
-    File dest = new File(given).isAbsolute() ? new File(given) : new File(project, given);
-    if (dest.isDirectory() || given.endsWith("/") || given.endsWith("\\")) dest = new File(dest, checkName(defaultName));
-    Path normal = dest.getAbsoluteFile().toPath().normalize();
-    Path within = normal.startsWith(project.getAbsoluteFile().toPath().normalize()) ? project.getAbsoluteFile().toPath().normalize()
-        : normal.startsWith(root) ? root : null;
-    /* the nearest folder that exists, symbolic links followed: the file must land below the project there too */
-    File existing = normal.toFile().getParentFile();
-    while (existing != null && !existing.exists()) existing = existing.getParentFile();
-    Path real = existing != null ? real(existing) : null;
-    if (within == null || normal.equals(within) || real == null || !real.startsWith(root)
-        || dest.exists() && !real(dest).startsWith(root)) {
-      throw new IllegalArgumentException("'dest' must be inside the project folder " + project.getAbsolutePath() + ": " + given);
+  private static void refuseUnsafe(Path path) {
+    for (Path part : path) {
+      if (part.toString().replaceAll("[. ]+$", "").equalsIgnoreCase(".git")) throw new IllegalArgumentException("Refused: MC never writes into a .git: " + path);
     }
-    for (Path part : within.relativize(normal)) if (part.toString().equalsIgnoreCase(".git")) gitRefused(given);
-    for (Path part : root.relativize(real)) if (part.toString().equalsIgnoreCase(".git")) gitRefused(given);
-    if (dest.isDirectory()) throw new IllegalArgumentException("'dest' names a folder: " + given);
-    return normal.toFile();
+    for (Path never : neverInto()) {
+      if (path.startsWith(never)) throw new IllegalArgumentException("Refused: MC never writes into " + never + ": " + path);
+    }
   }
 
-  private static void gitRefused(String given) {
-    throw new IllegalArgumentException("'dest' is in the project's .git: " + given);
+  /* NEVER_INTO below the home folder, as named and with links followed */
+  private static List<Path> neverInto() {
+    List<Path> folders = new ArrayList<Path>();
+    Path home = Paths.get(System.getProperty("user.home")).toAbsolutePath().normalize();
+    for (String name : NEVER_INTO) {
+      Path folder = home.resolve(name);
+      folders.add(folder);
+      try {
+        if (Files.exists(folder)) folders.add(folder.toRealPath());
+      } catch (IOException e) {
+        // the named path is still refused
+      }
+    }
+    return folders;
   }
 
-  /* path on the IBM i into target on this PC, its folders made */
-  private static ObjectNode download(String path, File target, File project, Source source) throws Exception {
+  /* Where a download goes: the file (folders' links followed), whether that is outside the project, and its log */
+  static final class Destination {
+    private final File project;
+    private final String given;
+    final Path file;
+    final boolean outside;
+    private final boolean confirmed;
+
+    Destination(File project, String given, Path file, boolean outside, JsonNode args) {
+      this.project = project;
+      this.given = given;
+      this.file = file;
+      this.outside = outside;
+      this.confirmed = args.path("confirm").asBoolean(false);
+    }
+
+    /* Outside the project without confirm: what it would write, nothing downloaded nor copied for it; else null */
+    ObjectNode preview() throws IOException {
+      if (!outside || confirmed) return null;
+      ObjectNode preview = mapper.createObjectNode();
+      preview.put("confirmed", false);
+      preview.put("downloaded", false);
+      preview.put("outsideProject", true);
+      preview.put("dest", given);
+      preview.put("wouldWrite", file.toString());
+      if (Files.isSymbolicLink(file)) {
+        preview.put("replacesLink", file + " -> " + Files.readSymbolicLink(file) + " (the link is replaced, not what it points to)");
+      } else if (Files.exists(file)) {
+        preview.putObject("replaces").put("bytes", Files.size(file))
+            .put("modified", new Timestamp(Files.getLastModifiedTime(file).toMillis()).toString().replaceAll("\\.\\d+$", ""));
+      }
+      Path missing = file.getParent();
+      while (missing.getParent() != null && !Files.exists(missing.getParent())) missing = missing.getParent();
+      if (!Files.exists(missing)) preview.put("createsFolder", missing.toString());
+      preview.put("next", "Nothing was downloaded and no copy was made for it: " + file + " is outside the project folder "
+          + project.getAbsolutePath() + ". Show the user where it would write (and what it replaces); if they agree, call "
+          + "again with confirm: true.");
+      return preview;
+    }
+
+    /*
+     * Still as it was worked out: its folder the same with links followed, no .git or key folder (also by the real name
+     * of a file there: Windows' short and dotted names), and a file or nothing there
+     */
+    private void check() throws IOException {
+      if (!file.getParent().equals(resolved(file.getParent()))) {
+        throw new IOException(file.getParent() + " changed since it was checked: nothing is written there");
+      }
+      refuseUnsafe(file);
+      if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return;
+      refuseUnsafe(file.toRealPath(LinkOption.NOFOLLOW_LINKS));
+      if (Files.isDirectory(file)) throw new IllegalArgumentException("Refused: a folder is there, not a file: " + file);
+      if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(file)) {
+        throw new IllegalArgumentException("Refused: what is there is not a file: " + file);
+      }
+    }
+
+    /* Its folders made, checked before and after: outside unconfirmed, or links changed since, write nothing */
+    private void prepare() throws IOException {
+      if (outside && !confirmed) {
+        throw new IllegalArgumentException("'dest' is outside the project folder " + project.getAbsolutePath() + ": " + given
+            + " (confirm: true writes there, after the user agreed)");
+      }
+      check();
+      File folder = file.getParent().toFile();
+      if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("Cannot create " + folder);
+      check();
+    }
+
+    /*
+     * A confirmed download outside the project: one JSON line in .mc/downloads.log, only when .mc is in the project
+     * and that file is no link (a link there is not followed into another file)
+     */
+    void log(String fromKey, String from, ObjectNode result) {
+      if (!outside) return;
+      try {
+        ObjectNode line = mapper.createObjectNode();
+        line.put("time", OffsetDateTime.now().withNano(0).toString());
+        line.put(fromKey, from);
+        line.put("localPath", result.path("localPath").asText());
+        line.put("bytes", result.path("bytes").asLong());
+        line.put("sha256", result.path("sha256").asText());
+        Path mc = project.toPath().resolve(".mc");
+        if (!Files.exists(mc, LinkOption.NOFOLLOW_LINKS)) Files.createDirectories(mc);
+        Path log = mc.toRealPath().resolve("downloads.log");
+        if (!log.startsWith(real(project))) throw new IOException(mc + " leads out of the project");
+        refuseUnsafe(log);
+        Files.write(log, (mapper.writeValueAsString(line) + System.lineSeparator()).getBytes(StandardCharsets.UTF_8),
+            StandardOpenOption.CREATE, StandardOpenOption.APPEND, LinkOption.NOFOLLOW_LINKS);
+      } catch (IOException | IllegalArgumentException e) {
+        logger.warn("The download to {} went fine; .mc/downloads.log could not be written: {}", file, e.getMessage());
+      }
+    }
+  }
+
+  /* path on the IBM i into to's file on this PC, its folders made */
+  private static ObjectNode download(String path, Destination to, Source source) throws Exception {
     long[] remote = source.stat(path);
     if (remote == null) throw new IllegalArgumentException(path + " is not a stream file on the IBM i (or this user cannot see it)");
     if (remote[0] > MAX_BYTES) throw new IllegalArgumentException(path + " is larger than 512 MB");
 
-    File folder = target.getParentFile();
-    if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("Cannot create " + folder);
-    if (!real(folder).startsWith(real(project))) {
-      throw new IOException(folder + " leads out of the project: nothing is written there");
-    }
-    boolean replaced = target.exists();
+    to.prepare();
+    File target = to.file.toFile();
+    boolean replaced = Files.exists(to.file, LinkOption.NOFOLLOW_LINKS);
     /* into a new file next to the target, then moved over it: a failed copy never leaves half a file under its name */
-    File partial = DataFetch.partialFile(folder, ".mc-download-");
+    File partial = DataFetch.partialFile(target.getParentFile(), ".mc-download-");
     try {
       source.get(path, partial);
       if (partial.length() != remote[0]) {
         throw new IllegalStateException("The download of " + path + " did not complete: " + partial.length() + " of "
             + remote[0] + " bytes");
       }
-      Files.move(partial.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+      to.check();  // what is there may have changed during the download
+      Files.move(partial.toPath(), to.file, StandardCopyOption.REPLACE_EXISTING);
     } finally {
       partial.delete();
     }
     ObjectNode result = mapper.createObjectNode();
+    result.put("downloaded", true);
     result.put("path", path);
     result.put("bytes", target.length());
     result.put("sha256", FileUpload.sha256(target));
     result.put("modified", new Timestamp(remote[1] * 1000L).toString().replaceAll("\\.0$", ""));
-    Path real = real(target);
-    result.put("file", real(project).relativize(real).toString().replace('\\', '/'));
-    result.put("localPath", real.toString());
+    if (to.outside) result.put("outsideProject", true);
+    else result.put("file", real(to.project).relativize(to.file).toString().replace('\\', '/'));
+    result.put("localPath", to.file.toString());
     if (replaced) result.put("replaced", true);
     result.put("note", "Byte for byte: no CCSID conversion (an EBCDIC file stays EBCDIC)");
     return result;
@@ -268,9 +423,17 @@ final class FileDownload {
     return file.toPath().toAbsolutePath().toRealPath();
   }
 
-  /* <project>/.mc/results, created if needed; refused when a symbolic link leads it out of the project */
+  /*
+   * <project>/.mc/results, created if needed; refused, before anything is made, when a symbolic link leads it out of
+   * the project or into a .git or a key folder
+   */
   static File resultsFolder(File project) throws IOException {
     File results = new File(project, ".mc/results");
+    Path planned = resolved(results.getAbsoluteFile().toPath());
+    if (planned == null || !planned.startsWith(real(project))) {
+      throw new IOException(results + " leads out of the project (to " + planned + "): nothing is written there");
+    }
+    refuseUnsafe(planned);
     if (!results.isDirectory() && !results.mkdirs()) throw new IOException("Cannot create " + results);
     File real = real(results).toFile();
     if (!real.toPath().startsWith(real(project))) {

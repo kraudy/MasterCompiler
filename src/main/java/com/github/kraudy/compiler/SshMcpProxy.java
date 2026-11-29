@@ -1182,18 +1182,22 @@ public class SshMcpProxy {
     String text;
     boolean error = false;
     try {
-      connected();
+      /* wrong arguments or a refused dest: refused here, before the connection is waited for; outside: a preview */
+      FileDownload.Destination to = FileDownload.destination(args, project);
+      ObjectNode preview = to.preview();
       ObjectNode done;
-      if (FileDownload.stageKind(args) == null) {
-        done = FileDownload.handle(args, project, FileDownload.over(ssh));
+      if (preview != null) {
+        done = preview;
+      } else if (FileDownload.stageKind(args) == null) {
+        connected();
+        done = FileDownload.handle(args, to, FileDownload.over(ssh));
       } else {
         /* MC there copies it in its job (QTEMP is that job's); the copy comes over SFTP and is deleted */
-        /* wrong arguments or a 'dest' outside the project: refused here, nothing runs there */
-        FileDownload.destination(args, project, FileDownload.staging(args, "/check").name);
+        connected();
         String copy = mapper.readTree(ownText(ownResult(tool, (ObjectNode) args, 600))).path("staged").asText("");
         if (!copy.contains("/" + FileDownload.STAGED_PREFIX)) throw new IllegalStateException("MC on the IBM i named no copy");
         try {
-          done = FileDownload.handleStaged(args, copy, project, FileDownload.over(ssh));
+          done = FileDownload.handleStaged(args, copy, to, FileDownload.over(ssh));
         } finally {
           ssh.execQuiet("rm -f " + SshTarget.quote(copy));
         }

@@ -53,7 +53,7 @@ class PipelineFeedbackTest {
   }
 
   @Test
-  void destNeverLeavesTheProjectNorGoesIntoGit() throws Exception {
+  void destOutsideUnconfirmedOrInGitIsRefused() throws Exception {
     File project = Files.createDirectories(tempDir.resolve("proj")).toFile();
     for (String dest : Arrays.asList("../outside.savf", tempDir.resolve("outside.savf").toString(), ".git/hooks/pre-commit",
         "sub/.GIT/x", "")) {
@@ -66,7 +66,7 @@ class PipelineFeedbackTest {
     assertThrows(IllegalArgumentException.class, () -> FileDownload.handle(both, project, SOURCE));
   }
 
-  /* a symbolic link in the project that leads out of it: refused, nothing written out there */
+  /* a symbolic link in the project that leads out of it, unconfirmed: refused, nothing written out there */
   @Test
   void destThroughALinkOutIsRefused() throws Exception {
     File project = Files.createDirectories(tempDir.resolve("proj")).toFile();
@@ -85,8 +85,175 @@ class PipelineFeedbackTest {
   @Test
   void stagedDownloadKeepsDest() throws Exception {
     ObjectNode args = mapper.createObjectNode().put("object", "APPLIB/APPPGM").put("dest", "out/");
-    ObjectNode result = FileDownload.handleStaged(args, "/home/USER1/.mc-stage-1.txt", tempDir.toFile(), SOURCE);
+    ObjectNode result = FileDownload.handleStaged(args, "/home/USER1/.mc-stage-1.txt", FileDownload.destination(args, tempDir.toFile()), SOURCE);
     assertEquals("out/APPLIB_APPPGM.savf", result.path("file").asText());
+  }
+
+  /* outside the project: a preview first (nothing written, no folder made), then with confirm written and logged */
+  @Test
+  void outsideTheProjectAfterAConfirm() throws Exception {
+    File project = Files.createDirectories(tempDir.resolve("proj")).toFile();
+    Path real = tempDir.toRealPath();  // where the download goes: the folders' links followed
+    Path outside = real.resolve("pipeline/out/app.savf");
+    ObjectNode args = mapper.createObjectNode().put("path", "/home/USER1/app.savf").put("dest", outside.toString());
+    ObjectNode preview = FileDownload.destination(args, project).preview();
+    assertNotNull(preview);
+    assertEquals(outside.toString(), preview.path("wouldWrite").asText());
+    assertEquals(real.resolve("pipeline").toString(), preview.path("createsFolder").asText());
+    assertTrue(!Files.exists(tempDir.resolve("pipeline")), "the preview makes nothing");
+    assertThrows(IllegalArgumentException.class, () -> FileDownload.handle(args, project, SOURCE));
+
+    args.put("confirm", true);
+    assertNull(FileDownload.destination(args, project).preview());
+    ObjectNode result = FileDownload.handle(args, project, SOURCE);
+    assertTrue(result.path("outsideProject").asBoolean() && result.path("downloaded").asBoolean() && !result.has("file"));
+    assertEquals(outside.toString(), result.path("localPath").asText());
+    assertTrue(Arrays.equals(DATA, Files.readAllBytes(outside)));
+    List<String> log = Files.readAllLines(project.toPath().resolve(".mc/downloads.log"), StandardCharsets.UTF_8);
+    assertEquals(1, log.size());
+    assertEquals("/home/USER1/app.savf", mapper.readTree(log.get(0)).path("path").asText());
+    assertEquals(outside.toString(), mapper.readTree(log.get(0)).path("localPath").asText());
+
+    args.remove("confirm");
+    assertEquals(DATA.length, FileDownload.destination(args, project).preview().path("replaces").path("bytes").asInt());
+
+    ObjectNode staged = mapper.createObjectNode().put("object", "APPLIB/APPPGM").put("dest", real.resolve("pipeline/out").toString())
+        .put("confirm", true);
+    assertEquals(real.resolve("pipeline/out/APPLIB_APPPGM.savf").toString(),
+        FileDownload.handleStaged(staged, "/home/USER1/.mc-stage-1.txt", FileDownload.destination(staged, project), SOURCE).path("localPath").asText());
+    assertEquals("APPLIB/APPPGM *MODULE *PGM *SRVPGM", mapper.readTree(Files.readAllLines(project.toPath().resolve(".mc/downloads.log"),
+        StandardCharsets.UTF_8).get(1)).path("object").asText());
+  }
+
+  /* confirm never opens a .git (a folder or a worktree's file) nor the user's key folders, also through a link */
+  @Test
+  void neverIntoGitNorKeysEvenConfirmed() throws Exception {
+    File project = Files.createDirectories(tempDir.resolve("proj")).toFile();
+    Path home = Files.createDirectories(tempDir.resolve("home/.ssh")).getParent();
+    String realHome = System.getProperty("user.home");
+    System.setProperty("user.home", home.toString());
+    try {
+      List<String> refused = new ArrayList<String>(Arrays.asList(tempDir.resolve("other/.git/hooks/pre-commit").toString(),
+          tempDir.resolve("other/.git").toString(), home.resolve(".ssh/authorized_keys").toString(), home.resolve(".gnupg/x").toString()));
+      try {
+        Files.createSymbolicLink(tempDir.resolve("keys"), home.resolve(".ssh"));
+        refused.add(tempDir.resolve("keys/authorized_keys").toString());
+      } catch (UnsupportedOperationException | java.io.IOException noLinks) {
+        // the named paths are still checked
+      }
+      for (String dest : refused) {
+        ObjectNode args = mapper.createObjectNode().put("path", "/home/USER1/app.savf").put("dest", dest).put("confirm", true);
+        assertThrows(IllegalArgumentException.class, () -> FileDownload.destination(args, project), dest);
+      }
+      assertTrue(!Files.exists(home.resolve(".ssh/authorized_keys")) && !Files.exists(tempDir.resolve("other")));
+    } finally {
+      System.setProperty("user.home", realHome);
+    }
+  }
+
+  /* a folder link that leads out: outside, so a preview, then written where the link leads; a file link: replaced */
+  @Test
+  void linksOutAreOutside() throws Exception {
+    File project = Files.createDirectories(tempDir.resolve("proj")).toFile();
+    Path elsewhere = Files.createDirectories(tempDir.resolve("elsewhere"));
+    Path original = Files.write(elsewhere.resolve("original.savf"), new byte[] { 9 });
+    try {
+      Files.createSymbolicLink(project.toPath().resolve("link"), elsewhere);
+      Files.createSymbolicLink(project.toPath().resolve("file.savf"), original);
+    } catch (UnsupportedOperationException | java.io.IOException noLinks) {
+      assumeTrue(false, "no symbolic links here");
+    }
+    ObjectNode args = mapper.createObjectNode().put("path", "/home/USER1/app.savf").put("dest", "link/sub/app.savf");
+    assertNotNull(FileDownload.destination(args, project).preview());
+    args.put("confirm", true);
+    FileDownload.handle(args, project, SOURCE);
+    assertTrue(Arrays.equals(DATA, Files.readAllBytes(elsewhere.toRealPath().resolve("sub/app.savf"))));
+
+    ObjectNode overLink = mapper.createObjectNode().put("path", "/home/USER1/app.savf").put("dest", "file.savf");
+    assertNull(FileDownload.destination(overLink, project).preview(), "the link is in the project: it is what is replaced");
+    assertTrue(FileDownload.handle(overLink, project, SOURCE).path("replaced").asBoolean());
+    assertTrue(!Files.isSymbolicLink(project.toPath().resolve("file.savf")));
+    assertTrue(Arrays.equals(new byte[] { 9 }, Files.readAllBytes(original)), "what it pointed to stays");
+  }
+
+  /* the default .mc/results led into .git, a dotted .git (Windows drops the dot), or the log a link: nothing changes */
+  @Test
+  void noWayIntoGitByResultsDotsOrTheLog() throws Exception {
+    File project = Files.createDirectories(tempDir.resolve("proj")).toFile();
+    Path git = Files.createDirectories(project.toPath().resolve(".git"));
+    Path config = Files.write(git.resolve("config"), new byte[] { 7 });
+    Files.write(Files.createDirectories(tempDir.resolve("wt")).resolve(".git"), "gitdir: x\n".getBytes(StandardCharsets.UTF_8));
+    for (String dest : Arrays.asList(".git./config", tempDir.resolve("wt/.git.").toString(), tempDir.resolve("wt/.git .").toString())) {
+      ObjectNode args = mapper.createObjectNode().put("path", "/home/USER1/app.savf").put("dest", dest).put("confirm", true);
+      assertThrows(IllegalArgumentException.class, () -> FileDownload.destination(args, project), dest);
+    }
+    Path outsideLog = Files.write(tempDir.resolve("other.log"), new byte[] { 5 });
+    try {
+      Files.createDirectories(project.toPath().resolve(".mc"));
+      Files.createSymbolicLink(project.toPath().resolve(".mc/results"), git);
+      Files.createSymbolicLink(project.toPath().resolve(".mc/downloads.log"), outsideLog);
+    } catch (UnsupportedOperationException | java.io.IOException noLinks) {
+      assumeTrue(false, "no symbolic links here");
+    }
+    ObjectNode byName = mapper.createObjectNode().put("path", "/home/USER1/app.savf").put("name", "config");
+    assertThrows(IllegalArgumentException.class, () -> FileDownload.handle(byName, project, SOURCE));
+    assertTrue(Arrays.equals(new byte[] { 7 }, Files.readAllBytes(config)), ".git/config stays");
+
+    ObjectNode out = mapper.createObjectNode().put("path", "/home/USER1/app.savf").put("dest", tempDir.resolve("drop/app.savf").toString())
+        .put("confirm", true);
+    assertTrue(FileDownload.handle(out, project, SOURCE).path("downloaded").asBoolean(), "the download itself goes fine");
+    assertTrue(Arrays.equals(new byte[] { 5 }, Files.readAllBytes(outsideLog)), "a linked log is not followed");
+  }
+
+  /* the whole .mc a link out or into .git, no results folder yet: refused, and none is made there */
+  @Test
+  void aLinkedMcMakesNothing() throws Exception {
+    for (String to : Arrays.asList("elsewhere", "proj/.git")) {
+      Path root = Files.createDirectories(tempDir.resolve(to.replace('/', '_')));
+      File project = Files.createDirectories(root.resolve("proj")).toFile();
+      Path target = Files.createDirectories(root.resolve(to));
+      try {
+        Files.createSymbolicLink(project.toPath().resolve(".mc"), target);
+      } catch (UnsupportedOperationException | java.io.IOException noLinks) {
+        assumeTrue(false, "no symbolic links here");
+      }
+      ObjectNode args = mapper.createObjectNode().put("path", "/home/USER1/app.savf").put("confirm", true);
+      assertThrows(Exception.class, () -> FileDownload.handle(args, project, SOURCE), to);
+      assertTrue(!Files.exists(target.resolve("results")), to);
+    }
+  }
+
+  /* what is there changing while the download waits: a folder that becomes a link out, a file that becomes a folder */
+  @Test
+  void checkedAgainBeforeWriting() throws Exception {
+    File project = Files.createDirectories(tempDir.resolve("proj")).toFile();
+    Path elsewhere = Files.createDirectories(tempDir.resolve("elsewhere"));
+    FileDownload.Source linking = new FileDownload.Source() {
+      @Override public long[] stat(String path) throws Exception {
+        Files.createSymbolicLink(project.toPath().resolve("late"), elsewhere);
+        return new long[] { DATA.length, 0 };
+      }
+      @Override public void get(String path, File local) throws Exception { Files.write(local.toPath(), DATA); }
+    };
+    ObjectNode args = mapper.createObjectNode().put("path", "/home/USER1/app.savf").put("dest", "late/sub/app.savf");
+    FileDownload.Destination to = FileDownload.destination(args, project);
+    try {
+      assertThrows(java.io.IOException.class, () -> FileDownload.handle(args, to, linking));
+    } catch (UnsupportedOperationException noLinks) {
+      assumeTrue(false, "no symbolic links here");
+    }
+    assertTrue(!Files.exists(elsewhere.resolve("sub")), "no folder made out there");
+
+    FileDownload.Source folding = new FileDownload.Source() {
+      @Override public long[] stat(String path) { return new long[] { DATA.length, 0 }; }
+      @Override public void get(String path, File local) throws Exception {
+        Files.write(local.toPath(), DATA);
+        Files.createDirectories(project.toPath().resolve("x.savf"));
+      }
+    };
+    ObjectNode file = mapper.createObjectNode().put("path", "/home/USER1/app.savf").put("dest", "x.savf");
+    assertThrows(IllegalArgumentException.class, () -> FileDownload.handle(file, project, folding));
+    assertTrue(Files.isDirectory(project.toPath().resolve("x.savf")), "the folder stays a folder");
   }
 
   @Test

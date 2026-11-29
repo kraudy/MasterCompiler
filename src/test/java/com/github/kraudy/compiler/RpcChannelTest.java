@@ -212,6 +212,7 @@ class RpcChannelTest {
     assertEquals("PROTECTED_LIB", RpcChannel.errorKind(null, "Refused: the command names PRODLIB, a protectedLibs library"));
     assertEquals("SSH_LOST", RpcChannel.errorKind(null, "Lost MasterCompiler on the IBM i before it answered (x)."));
     assertEquals("SQL_ERROR", RpcChannel.errorKind(null, "SQL error 42704 (-204): X in Y type *FILE not found."));
+    assertEquals("REFUSED", RpcChannel.errorKind(null, "Refused: MC never writes into a .git: /work/app/.git/x.savf"));
     assertEquals("TOOL_ERROR", RpcChannel.errorKind(null, "something else"));
     assertEquals("TOOL_FAILED", RpcChannel.errorKind(mapper.createObjectNode().put("success", false), ""));
   }

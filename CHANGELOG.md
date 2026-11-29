@@ -3,6 +3,20 @@
 What changed in each release, for people updating MasterCompiler (MC) and for agents reading the setup guide.
 Download any release from https://github.com/kraudy/MasterCompiler/releases.
 
+## v0.3.51
+
+- `download_file` and `download_object` can write outside the project folder: a `dest` there (or one a symbolic
+  link leads there) needs `confirm: true`. Without it the call is a preview and nothing is downloaded or copied for
+  it: `wouldWrite`, `replaces` (bytes, modified) and `createsFolder`. In a `--batch` script give `confirm: true` on
+  the call, or `--confirm`. Every such download is a JSON line in `.mc/downloads.log`. A `dest` in the project needs
+  no confirm, as before. Never into a `.git` (a folder or a worktree's file) nor `~/.ssh`, `~/.gnupg`, `~/.aws`,
+  `~/.kube`, even confirmed (`errorKind` REFUSED). A `dest` that is a symbolic link to a file replaces the link,
+  not what it points to. The path is checked again before its folders are made, after, and before the file is put
+  there; a `.mc` or `.mc/results` that a link leads out of the project or into a `.git` gets nothing written.
+- The `dest` and the other arguments are checked before the call connects. A result says `downloaded: true` (a
+  preview: `false`). The two tools are now marked destructive for MCP clients, since a confirmed `dest` can replace
+  a file anywhere.
+
 ## v0.3.50
 
 - Windows: a download `dest` through a symbolic link that leads out of the project is refused, as on Linux and
