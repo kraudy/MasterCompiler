@@ -40,6 +40,8 @@ final class ObjectDownload {
   private static final String WORK_LIBRARY = "QGPL";
   static final String DEFAULT_TYPES = "*MODULE *PGM *SRVPGM";
   static final int SAVF_RECORD_BYTES = 528;
+  /* download_object's dataCompression: SAVOBJ's DTACPR values (*NO: the same bytes for the same objects) */
+  static final List<String> COMPRESSION = Arrays.asList("*NO", "*YES", "*LOW", "*MEDIUM", "*HIGH", "*DEV");
 
   static final class Item {
     final String library;
@@ -149,13 +151,22 @@ final class ObjectDownload {
     String qualified = "QTEMP/" + saveFile;
     return new FileDownload.Staging(Arrays.asList(
         "CRTSAVF FILE(" + qualified + ") MAXRCDS(" + FileDownload.MAX_BYTES / SAVF_RECORD_BYTES + ")",
-        item.saveCommand(qualified),
+        item.saveCommand(qualified) + compression(args),
         "CPYTOSTMF FROMMBR('/QSYS.LIB/QTEMP.LIB/" + saveFile + ".FILE') TOSTMF('" + FileDownload.clText(into) + "') STMFOPT(*REPLACE)"),
         "DLTF FILE(" + qualified + ")",
         "object", item.label() + " " + item.objectTypes(), item.fileName(),
         "Saved on the IBM i with SAVOBJ ... UPDHST(*NO) (the object's save history is unchanged) into a save file in "
         + "QTEMP, copied into a stream file and downloaded byte for byte; both copies were deleted. RSTOBJ restores it "
         + "(on the IBM i: CPYFRMSTMF into a save file first)");
+  }
+
+  /* " DTACPR(*NO)" for dataCompression, empty without it (SAVOBJ's default) */
+  static String compression(JsonNode args) {
+    if (!args.hasNonNull("dataCompression")) return "";
+    String value = args.get("dataCompression").asText("").trim().toUpperCase(Locale.ROOT);
+    if (!value.startsWith("*")) value = "*" + value;
+    if (!COMPRESSION.contains(value)) throw new IllegalArgumentException("'dataCompression' is one of " + COMPRESSION + " (SAVOBJ DTACPR)");
+    return " DTACPR(" + value + ")";
   }
 
   /* The first 12 hex digits of the text's SHA-256: tells two long object lists apart in a file name */

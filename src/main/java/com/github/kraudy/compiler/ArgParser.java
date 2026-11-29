@@ -40,6 +40,7 @@ public class ArgParser {
     SETUP_VSCODE  (null, "setup-vscode", Kind.FLAG,  "Write .vscode/mcp.json (MC over SSH) and .github/skills for Copilot in the --project folder (default: current)"),
     LIBL          (null, "libl",         Kind.VALUE, "Library list for the build job (CHGLIBL), space-separated"),
     CURLIB        (null, "curlib",       Kind.VALUE, "Current library for the build job (CHGCURLIB)"),
+    PROTECTED_LIBS(null, "protected-libs", Kind.VALUE, "Libraries with production data (comma-separated), added to the spec's protectedLibs: run_command, call_program, copy_rows and builds never touch them; MC_PROTECTED_LIBS is the same"),
     READ_ONLY     (null, "read-only",    Kind.FLAG,  "With --mcp: a read-only server for another IBM i (sql, find_object, find_source, object_info, export_rows); --libl lists the only libraries it reads"),
     SINGLE_CONNECTION (null, "single-connection", Kind.FLAG, "With --mcp: one IBM i connection (the build job's) for sql, checkRows, the job monitor and copy_rows: fewer sign-ons, queries wait for builds"),
     MAX_SIGN_ONS  (null, "max-sign-ons", Kind.VALUE, "With --mcp: at most this many sign-ons to the IBM i over the server's life (SSH, MC's connections there, 5250 sessions); a call that needs one more is refused"),
@@ -129,7 +130,7 @@ public class ArgParser {
    * the --help lists both. The scripting options in SOCKET_EITHER go on both: on the server they are every client's
    * default, on a client they are that call's.
    */
-  private static final Set<Option> SOCKET_SERVER_ONLY = EnumSet.of(Option.SSH, Option.READ_ONLY, Option.PROJECT,
+  private static final Set<Option> SOCKET_SERVER_ONLY = EnumSet.of(Option.SSH, Option.READ_ONLY, Option.PROJECT, Option.PROTECTED_LIBS,
       Option.FILE, Option.REMOTE, Option.SSH_BUILD, Option.SETUP_VSCODE, Option.EXIT_ON_EOF, Option.READY_FD);
   private static final Set<Option> SOCKET_CLIENT_ONLY = EnumSet.of(Option.TOOL, Option.ARGS_JSON, Option.ARGS_FILE,
       Option.SCRIPT, Option.WAIT_READY, Option.SHUTDOWN);
@@ -188,6 +189,7 @@ public class ArgParser {
   private boolean print;
   private String libl;
   private String curlib;
+  private String protectedLibs;  // --protected-libs as typed
   private boolean ssh;
   private int sshPort;  // 0: not given
   private boolean remote;
@@ -458,6 +460,10 @@ public class ArgParser {
         break;
       case CURLIB:
         curlib = value;
+        break;
+      case PROTECTED_LIBS:
+        protectedLibs = value;
+        libraryNames(value, "--protected-libs");  // checked now: a wrong name stops before anything connects
         break;
       case MAX_ROWS:
         try {
@@ -938,9 +944,37 @@ public class ArgParser {
       }
       if (value) i++;
     }
+    if (protectedLibs == null && !getProtectedLibs().isEmpty()) {  // from MC_PROTECTED_LIBS: the IBM i does not see this PC's environment
+      out.add("--protected-libs");
+      out.add(String.join(",", getProtectedLibs()));
+    }
     out.add("--project");
     out.add(remoteProject);
     return out;
+  }
+
+  private static final java.util.regex.Pattern LIBRARY = java.util.regex.Pattern.compile("[A-Z#@$][A-Z0-9_#@$]{0,9}");
+
+  /* Library names, upper case, of a comma- or space-separated list; IllegalArgumentException names 'what' */
+  static List<String> libraryNames(String text, String what) {
+    List<String> names = new java.util.ArrayList<String>();
+    for (String name : text.trim().toUpperCase(java.util.Locale.ROOT).split("[,\\s]+")) {
+      if (name.isEmpty()) continue;
+      if (!LIBRARY.matcher(name).matches()) throw new IllegalArgumentException(what + ": '" + name + "' is not a library name");
+      if (!names.contains(name)) names.add(name);
+    }
+    return names;
+  }
+
+  /**
+   * {@code --protected-libs}, else {@code MC_PROTECTED_LIBS}: libraries added to the spec's protectedLibs (never
+   * removed from it). Empty when neither is set; a --socket client has none (the server's are the ones that count).
+   */
+  public List<String> getProtectedLibs() {
+    if (socketClient()) return new java.util.ArrayList<String>();
+    if (protectedLibs != null) return libraryNames(protectedLibs, "--protected-libs");
+    String env = System.getenv("MC_PROTECTED_LIBS");
+    return env == null || env.trim().isEmpty() ? new java.util.ArrayList<String>() : libraryNames(env, "MC_PROTECTED_LIBS");
   }
 
   /** {@code --single-connection}: the MCP server holds only the build connection. */

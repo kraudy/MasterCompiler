@@ -3,6 +3,33 @@
 What changed in each release, for people updating MasterCompiler (MC) and for agents reading the setup guide.
 Download any release from https://github.com/kraudy/MasterCompiler/releases.
 
+## v0.3.49
+
+- `run_command` takes `ignoreErrors: ["CPF2105"]`, like `MONMSG`: when every escape message the command ended with
+  is in the list, it succeeds (`success: true`, `ignored`, `ignoredError`). A `--batch` script then exits 0 after a
+  `DLTF` of a file that is not there. Only escape messages count, read from the whole joblog (`ignoreMessages` does
+  not hide them here), never a cancel or a lost job.
+- `--protected-libs PRODLIB1,PRODLIB2` (or `MC_PROTECTED_LIBS`) adds libraries to the spec's `protectedLibs`, also
+  for a throwaway project with no `mc-base.yaml`. Over `--ssh` and `--remote` MC on the IBM i gets the list. A
+  `--script` or `--tool` run whose `run_command` would be refused for lack of `protectedLibs` now stops before SSH
+  or any sign-on, saying why. A display command, a script that calls `open_project` first, and a `--socket` client
+  are left to the server.
+- `download_file` and `download_object` take `dest`: a path in the project folder (a file, or a folder it goes
+  into), its folders made, instead of `.mc/results/`. Never outside the project or in `.git`, also through a
+  symbolic link; checked before anything is saved on the IBM i. `replaced: true` when it replaced a file.
+- `download_object` takes `dataCompression` (`*NO`, `*YES`, `*LOW`, `*MEDIUM`, `*HIGH`, `*DEV`: SAVOBJ `DTACPR`).
+  Its description now says it replaces DLTF, CRTSAVF, SAVOBJ, download_file and DLTF: the save file is MC's own in
+  QTEMP and is deleted even when a step fails.
+- A failed compile says why in the target's `error` (`app.pgm.rpgle:7:5 RNF0637 An operand was expected ...`,
+  else the compile's joblog, e.g. a binder failure), not "Target compilation failed". A `--rpc` error message
+  carries it: `COMPILE_FAILED: LIB.APP.PGM.RPGLE: app.pgm.rpgle:7:5 RNF0637 ...`. The structured list stays in
+  `targets[].errors` (`file`, `line`, `column`, `id`, `severity`, `message`).
+- SQLRPGLE errors point at the source again, also inside a copybook. With `RPGPPOPT` the event file has two
+  preprocessor steps (the RPG pre-pass into `QSQLPRE`, then SQL into `QSQLTEMP1`). Errors were mapped back one
+  step only and showed as `QTEMP/QSQLPRE(OBJ)`, with the line off after a `/COPY`. Each step's output is now
+  walked (its includes, the lines it added, the files' ends) and mapped back step by step. A walk that does not add
+  up falls back to the previous line shift. Long names in `FILEIDCONT` records are read too.
+
 ## v0.3.48
 
 - CL sources: a project command or `CALL` named inside a quoted string (`MSGDTA('... +` with the next line starting

@@ -1188,7 +1188,8 @@ public class SshMcpProxy {
         done = FileDownload.handle(args, project, FileDownload.over(ssh));
       } else {
         /* MC there copies it in its job (QTEMP is that job's); the copy comes over SFTP and is deleted */
-        FileDownload.staging(args, "/check");  // wrong arguments: refused here, nothing runs there
+        /* wrong arguments or a 'dest' outside the project: refused here, nothing runs there */
+        FileDownload.destination(args, project, FileDownload.staging(args, "/check").name);
         String copy = mapper.readTree(ownText(ownResult(tool, (ObjectNode) args, 600))).path("staged").asText("");
         if (!copy.contains("/" + FileDownload.STAGED_PREFIX)) throw new IllegalStateException("MC on the IBM i named no copy");
         try {
@@ -1902,6 +1903,8 @@ public class SshMcpProxy {
     if (parser.isVerbose()) command.append(" -v");
     if (parser.isSingleConnection()) command.append(" --single-connection");
     if (parser.isNoOverwrite()) command.append(" --no-overwrite");  // build's noOverwrite default there
+    /* --protected-libs or MC_PROTECTED_LIBS here: MC there gets the list (this PC's environment does not reach it) */
+    if (!parser.getProtectedLibs().isEmpty()) command.append(" --protected-libs ").append(SshTarget.quote(String.join(",", parser.getProtectedLibs())));
     return command.toString();
   }
 

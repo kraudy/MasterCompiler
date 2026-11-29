@@ -48,6 +48,9 @@ import io.github.theprez.dotenv_ibmi.IBMiDotEnv;
 public class McpServer {
   private static final Logger logger = LoggerFactory.getLogger(McpServer.class);
   private static final String DEFAULT_PROTOCOL = "2025-06-18";
+  private static final String DEST_DESCRIPTION = "Instead of name: where on this PC, a path in the project folder "
+      + "(project-relative or absolute; a folder: the file goes in it under its default name), its folders made, e.g. "
+      + "out/app.savf. Not in .git, never outside the project. Replaces a file there (replaced: true)";
 
   private final ArgParser parser;
   private final ObjectMapper mapper = new ObjectMapper();
@@ -673,10 +676,11 @@ public class McpServer {
         + "CRTSQLCI left there). Copied as text in CCSID toCcsid (default 1208, UTF-8), lines ending in LF");
     downloadProps.putObject("toCcsid").put("type", "integer").put("description", "Convert the text to this CCSID "
         + "first (a member: default 1208; a path: only when given, else byte for byte)");
+    downloadProps.putObject("dest").put("type", "string").put("description", DEST_DESCRIPTION);
     downloadProps.putObject("name").put("type", "string").put("description", "File name in .mc/results/ (default: the same "
         + "name; a member's: its name in lower case with .txt)");
     tools.add(tool("download_file",
-        "Copy an IFS stream file to the project's .mc/results/ on this PC, byte for byte (no CCSID conversion): a binary "
+        "Copy an IFS stream file to the project's .mc/results/ (or dest) on this PC, byte for byte (no CCSID conversion): a binary "
         + "probe output, a dump, a save file in a stream file. With member (a source member, QTEMP's too) or toCcsid, "
         + "MC's IBM i job first copies it as text into a stream file in that CCSID (CPYTOSTMF / CPY) and deletes that copy "
         + "after the download. Returns bytes, SHA-256 and the local path. Over SSH it uses the open connection (no new "
@@ -693,16 +697,21 @@ public class McpServer {
         .putObject("items").put("type", "string");
     objectProps.putObject("type").put("type", "string").put("description", "Object types to save, e.g. *FILE, *DTAARA, "
         + "or several: \"*FILE *DTAARA\"; *ALL for every object of that name (default " + ObjectDownload.DEFAULT_TYPES + ")");
+    objectProps.putObject("dest").put("type", "string").put("description", DEST_DESCRIPTION);
+    objectProps.putObject("dataCompression").put("type", "string").put("description", "SAVOBJ DTACPR: one of "
+        + ObjectDownload.COMPRESSION + " (default: SAVOBJ's); *NO keeps the save file's bytes the same for the same objects");
     objectProps.putObject("name").put("type", "string").put("description", "File name in .mc/results/ (default "
         + "LIB_OBJ.savf; LIB_A+B.savf for objects, LIB_-ALL.savf for *ALL; with types LIB_OBJ.FILE.savf)");
     tools.add(tool("download_object",
         "Save an object (a program, a file with its data, a data area, ...), several objects of one library, or a "
-        + "library's *ALL into one save file and copy that to the project's .mc/results/ on this PC: the raw objects as "
+        + "library's *ALL into one save file and copy that to the project's .mc/results/ (or dest) on this PC: the raw objects as "
         + "the IBM i stores them, restored with RSTOBJ. MC's job saves "
         + "it (SAVOBJ ... UPDHST(*NO): its save history stays as it was) into a save file in QTEMP, copies that into a "
         + "stream file and deletes both after the download. Needs the authority SAVOBJ needs (owner or *OBJEXIST); a "
         + "*FILE in use by another job may be refused, and it cannot be updated while it is saved. Up to 512 MB. Over SSH "
-        + "it uses the open connection (no new sign-on). Returns bytes, SHA-256 and the local path.",
+        + "it uses the open connection (no new sign-on). Returns bytes, SHA-256 and the local path. One call does what "
+        + "DLTF, CRTSAVF, SAVOBJ, download_file and DLTF would: the save file is MC's own in QTEMP (no name to clear "
+        + "first), deleted even when a step fails.",
         objectSchema));
 
     ObjectNode runSchema = mapper.createObjectNode();
@@ -712,6 +721,10 @@ public class McpServer {
         + "SBMJOB CMD(CALL PGM(PGM1)) JOB(JOB1) or ENDJOB JOB(123456/USER1/JOB1) OPTION(*CNTRLD)");
     runProps.putObject("confirm").put("type", "boolean")
         .put("description", "false (default): show what would run. true: run it, after the user agreed");
+    runProps.putObject("ignoreErrors").put("type", "array").put("description", "Message ids that end the command as "
+        + "expected, like MONMSG: when every escape message it ended with is one of them it succeeds (ignored, "
+        + "ignoredError), e.g. [\"CPF2105\"] for DLTF of a file that may not be there. Never a cancel")
+        .putObject("items").put("type", "string");
     runSchema.putArray("required").add("command");
     tools.add(tool("run_command",
         "Run one CL command in MasterCompiler's IBM i job (the build job: this user, the spec's library list), e.g. to "
@@ -2063,17 +2076,19 @@ public class McpServer {
     return ProtectedLibs.howToSet(path, exists);
   }
 
+  /* The spec's protectedLibs and --protected-libs / MC_PROTECTED_LIBS (those even without a spec file) */
   private List<String> protectedLibs() {
+    List<String> libs = new ArrayList<String>();
     try {
       File file = specSettingsFile();
-      if (file == null || !file.isFile()) return new java.util.ArrayList<String>();
-      BuildSpec spec = parser.hasScan() ? Utilities.deserializeOverlay(file.getPath()) : loadSpec();
-      List<String> libs = new java.util.ArrayList<String>();
-      for (String lib : spec.protectedLibs) if (lib != null && !lib.trim().isEmpty()) libs.add(lib.trim().toUpperCase());
-      return libs;
+      if (file != null && file.isFile()) {
+        BuildSpec spec = parser.hasScan() ? Utilities.deserializeOverlay(file.getPath()) : loadSpec();
+        for (String lib : spec.protectedLibs) if (lib != null && !lib.trim().isEmpty()) libs.add(lib.trim().toUpperCase());
+      }
     } catch (Exception invalidOrNoSpec) {
-      return new java.util.ArrayList<String>();
+      // the flag's still count
     }
+    return ProtectedLibs.add(libs, parser.getProtectedLibs());
   }
 
   private ObjectNode callProgram(JsonNode args, boolean debug) throws Exception {
@@ -2243,6 +2258,15 @@ public class McpServer {
     if (command.contains("\n") || command.contains("\r") || command.length() > 5000) {
       return toolResult("'command' is one CL command on one line (up to 5000 characters)", true);
     }
+    List<String> ignorable;  // ignoreErrors: escape messages that end it as expected (DLTF of a file not there: CPF2105)
+    try {
+      if (args.has("ignoreErrors") && !args.get("ignoreErrors").isArray()) throw new IllegalArgumentException("ignoreErrors is a list of message ids, e.g. [\"CPF2105\"]");
+      List<String> given = new ArrayList<String>();
+      for (JsonNode id : args.path("ignoreErrors")) given.add(id.asText(""));
+      ignorable = CommandExecutor.messageIds(given, "ignoreErrors");
+    } catch (IllegalArgumentException e) {
+      return toolResult(e.getMessage(), true);
+    }
     String upper = command.toUpperCase(java.util.Locale.ROOT);
     boolean display = ReadOnlyCommands.isOne(command);  // reads only: protectedLibs may be named
     if (display) {
@@ -2266,6 +2290,7 @@ public class McpServer {
     result.put("job", buildJob);
     result.put("user", system.getUserId());
     result.put("currentLibrary", currentLibrary());
+    if (!ignorable.isEmpty()) result.set("ignoreErrors", mapper.valueToTree(ignorable));
     if (display) {
       result.put("readsOnly", ReadOnlyCommands.name(command) + " only displays: it may name protectedLibs libraries. Its "
           + "output is a spooled file (OUTPUT(*PRINT): read it with spool) or the outfile it names in the current library "
@@ -2289,6 +2314,7 @@ public class McpServer {
     Timestamp since = executor.getCurrentTime();
     commandRun = progress;  // only now: from here the finally below ends it
     boolean ok = true;
+    List<String> ignored = null;  // the escape messages of a failure ignoreErrors accepts
     String failure = null;  // the failed call's own text, when the joblog has no message that says why
     try {
       executor.executeCommand(command.replace("'", "''"), since);  // inside QCMDEXC('...'): quotes doubled
@@ -2296,13 +2322,25 @@ public class McpServer {
       ok = false;
       failure = e.getCause() != null && e.getCause().getMessage() != null ? e.getCause().getMessage() : e.getMessage();
       if (progress.cancelRequested) result.put("cancelled", progress.cancelSteps);
+      /* ended by escape messages that are all expected; never a cancel, nor a job whose joblog is gone */
+      if (!ignorable.isEmpty() && !progress.cancelRequested && !progress.jobEnded) {
+        try {
+          List<String> escapes = executor.escapeMessages(since);
+          if (!escapes.isEmpty() && ignorable.containsAll(escapes)) ignored = escapes;
+        } catch (CompilerException lost) {
+          logger.info("No joblog to check ignoreErrors against: {}", lost.getMessage());
+        }
+      }
     } finally {
       /* a command that ended by itself while a cancel was stopping it succeeded */
-      progress.finish(ok ? BuildProgress.SUCCEEDED : progress.cancelRequested ? BuildProgress.CANCELLED : BuildProgress.FAILED, null, null);
+      progress.finish(ok || ignored != null ? BuildProgress.SUCCEEDED : progress.cancelRequested ? BuildProgress.CANCELLED : BuildProgress.FAILED, null, null);
     }
-    result.put("success", ok);
+    result.put("success", ok || ignored != null);
     List<BuildReport.JoblogMessage> joblog = executor.getJoblogMessages(since);
-    if (!ok) {
+    if (ignored != null) {
+      result.set("ignored", mapper.valueToTree(new ArrayList<String>(new LinkedHashSet<String>(ignored))));
+      result.put("ignoredError", CommandFailure.summary(joblog, Collections.<BuildReport.CompileError>emptyList(), failure));
+    } else if (!ok) {
       /* why, in one line (also the --rpc error's message); an SQL precompiler's errors are in its listing */
       List<BuildReport.CompileError> listing = CommandFailure.listingName(command) == null
           ? Collections.<BuildReport.CompileError>emptyList()
@@ -2323,12 +2361,12 @@ public class McpServer {
       File log = new File(projectDir(), ".mc/commands.log");
       log.getParentFile().mkdirs();
       java.nio.file.Files.write(log.toPath(), (java.time.OffsetDateTime.now().withNano(0) + " " + system.getUserId() + " "
-          + (ok ? "ok" : "failed") + ": " + command + System.lineSeparator()).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+          + (ok ? "ok" : ignored != null ? "ignored " + String.join(" ", ignored) : "failed") + ": " + command + System.lineSeparator()).getBytes(java.nio.charset.StandardCharsets.UTF_8),
           java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
     } catch (Exception e) {
       logger.warn("Could not log the command: {}", e.getMessage());
     }
-    return toolResult(pretty.writeValueAsString(result), !ok);
+    return toolResult(pretty.writeValueAsString(result), !ok && ignored == null);
   }
 
   /* The file is on the PC: MC on the PC uploads (over SSH the proxy does, before this server sees the call) */
@@ -2373,6 +2411,7 @@ public class McpServer {
       if (!staged) return toolResult(pretty.writeValueAsString(FileDownload.handle(args, projectDir(), FileDownload.over(system))), false);
       String home = "/home/" + system.getUserId();  // a folder of this user's: the copy is not readable by all meanwhile
       if (!new IFSFile(system, home).isDirectory()) return toolResult("A download with 'object', 'member' or 'toCcsid' copies into " + home + ", which does not exist", true);
+      FileDownload.destination(args, projectDir(), FileDownload.staging(args, "/check").name);  // before anything runs there
       String copy = stageDownload(args, home);
       try {
         return toolResult(pretty.writeValueAsString(FileDownload.handleStaged(args, copy, projectDir(), FileDownload.over(system))), false);
@@ -2649,6 +2688,7 @@ public class McpServer {
     if (parser.getLocalProject() != null && spec.getBaseDirectory() != null) {
       MasterCompiler.moveCurDir(spec, parser.getLocalProject(), spec.getBaseDirectory());
     }
+    ProtectedLibs.add(spec.protectedLibs, parser.getProtectedLibs());
     return spec;
   }
 

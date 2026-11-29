@@ -1,6 +1,7 @@
 package com.github.kraudy.compiler;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -96,6 +97,28 @@ public class BuildReport {
     public TargetResult(String target, String status) {
       this.target = target;
       this.status = status;
+    }
+
+    /*
+     * A failed compile in one line: its first most severe error at a source line (file:line:column id text), else the
+     * compile's joblog (a binder failure has no source line), else its most severe error; null when nothing says why
+     */
+    String compileError() {
+      CompileError best = null;
+      CompileError worst = null;
+      int counted = 0;
+      for (CompileError e : errors != null ? errors : Collections.<CompileError>emptyList()) {
+        if (e.severity == 0) continue;
+        counted++;
+        if (worst == null || e.severity > worst.severity) worst = e;
+        if (e.file != null && e.line > 0 && (best == null || e.severity > best.severity)) best = e;
+      }
+      String more = counted > 1 ? " (and " + (counted - 1) + " more in errors)" : "";
+      if (best != null) return best.file + ":" + best.line + ":" + best.column + " " + best.id + " " + best.message + more;
+      boolean logged = false;
+      for (JoblogMessage m : joblog != null ? joblog : Collections.<JoblogMessage>emptyList()) logged |= m.severity >= CommandFailure.DIAGNOSTIC;
+      if (logged) return CommandFailure.summary(joblog, Collections.<CompileError>emptyList(), null);
+      return worst != null ? worst.id + " " + worst.message + more : null;
     }
 
     /* Severity 0 records are not errors: they move to messages */

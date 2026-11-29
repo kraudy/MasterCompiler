@@ -2,6 +2,7 @@ package com.github.kraudy.compiler;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -66,6 +67,45 @@ final class RpcChannel {
 
   static boolean namesTool(String method) {
     return !PROTOCOL.contains(method) && method.indexOf('/') < 0;
+  }
+
+  /* {tool name, arguments} of a request (tools/call, or a method that names a tool), null for anything else */
+  static JsonNode[] toolCall(JsonNode request) {
+    String method = request.path("method").asText("");
+    if (method.equals("tools/call")) return new JsonNode[] { request.path("params").path("name"), request.path("params").path("arguments") };
+    return namesTool(method) && !method.isEmpty() ? new JsonNode[] { request.get("method"), request.path("params") } : null;
+  }
+
+  /*
+   * --script <file> or --tool, before SSH or any sign-on: a run_command that is not a display command while neither
+   * the spec file nor --protected-libs / MC_PROTECTED_LIBS sets protectedLibs would only be refused, after a build
+   * and a whole connection. The refusal then, or null. A script that opens a project first is left to the server
+   * (that project's spec counts), as is a --socket client (the server's list counts); the server checks each call.
+   */
+  static String preflight(ArgParser parser, File settings) throws IOException {
+    if (parser.socketClient() || !parser.getProtectedLibs().isEmpty()) return null;
+    if (parser.getScript() == null && parser.getTools().isEmpty() || parser.getScript() != null && Stdio.dash(parser.getScript())) return null;
+    if (!ProtectedLibs.read(settings).isEmpty()) return null;
+    try (InputStream in = ownRequests(parser)) {
+      Frames frames = new Frames(in);  // as the server reads them: NDJSON, JSON over several lines, Content-Length
+      for (byte[] message; (message = frames.next()) != null;) {
+        JsonNode request;
+        try {
+          request = mapper.readTree(message);
+        } catch (Exception notJson) {
+          continue;  // the server answers it
+        }
+        JsonNode[] call = request != null && request.isObject() ? toolCall(request) : null;
+        if (call == null) continue;
+        String tool = call[0].asText("");
+        if (tool.equals("open_project")) return null;
+        if (tool.equals("run_command") && !ReadOnlyCommands.isOne(call[1].path("command").asText(""))) {
+          return "Nothing was started: run_command (request " + request.path("id") + ") would be refused, as no protectedLibs "
+              + "is set (not in the spec, nor --protected-libs / MC_PROTECTED_LIBS). " + ProtectedLibs.howToSet(settings);
+        }
+      }
+    }
+    return null;
   }
 
   /* A failed tool call's errorKind, from its message: the first that matches */
@@ -671,10 +711,15 @@ final class RpcChannel {
     return out;
   }
 
-  /* ": <why>" from a failed tool's JSON, empty when it has no such field */
+  /* ": <why>" from a failed tool's JSON (a build's: its first failed target's error), empty when it has none */
   static String reason(JsonNode data) {
     for (String field : REASONS) {
       if (data.path(field).isTextual() && !data.get(field).asText().trim().isEmpty()) return ": " + data.get(field).asText().trim();
+    }
+    for (JsonNode target : data.path("targets")) {
+      if (BuildReport.FAILED.equals(target.path("status").asText()) && !target.path("error").asText("").trim().isEmpty()) {
+        return ": " + target.path("target").asText() + ": " + target.path("error").asText().trim();
+      }
     }
     return "";
   }

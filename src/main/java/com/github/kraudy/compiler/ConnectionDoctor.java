@@ -45,7 +45,7 @@ final class ConnectionDoctor {
         : ArgParser.workingProject(new File(System.getProperty("user.dir")), System.getProperty("user.home"));
     if (project == null) return "no project here (--project <repository> checks one)";
     File file = ProtectedLibs.file(project, parser.getSpecName());
-    java.util.List<String> libs = ProtectedLibs.read(file);
+    java.util.List<String> libs = ProtectedLibs.add(ProtectedLibs.read(file), parser.getProtectedLibs());
     return libs.isEmpty() ? "NOT SET in " + project + ". " + ProtectedLibs.howToSet(file)
         : String.join(" ", libs) + " (" + file + ")";
   }

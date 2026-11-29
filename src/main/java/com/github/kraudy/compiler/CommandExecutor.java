@@ -59,15 +59,38 @@ public class CommandExecutor {
 
   public CommandExecutor ignoreMessages(Collection<String> ids) {
     List<String> all = new ArrayList<String>(NOT_REPORTED);
+    for (String id : messageIds(ids, "ignoreMessages")) if (!all.contains(id)) all.add(id);
+    notReported = sqlList(all);
+    return this;
+  }
+
+  /* Message ids, upper case, each checked (they go into SQL); 'what' names the list in the refusal */
+  static List<String> messageIds(Iterable<String> ids, String what) {
+    List<String> all = new ArrayList<String>();
     for (String id : ids) {
       String upper = id == null ? "" : id.trim().toUpperCase();
       if (!MESSAGE_ID.matcher(upper).matches()) {
-        throw new IllegalArgumentException("ignoreMessages: '" + id + "' is not a message id (CPF9898, CPF9897)");
+        throw new IllegalArgumentException(what + ": '" + id + "' is not a message id (e.g. CPF2105)");
       }
       if (!all.contains(upper)) all.add(upper);
     }
-    notReported = sqlList(all);
-    return this;
+    return all;
+  }
+
+  /*
+   * The escape messages sent to this job since then, all of them (ignoreMessages hides some from a report, not from
+   * this): what ended a failed command. run_command's ignoreErrors accepts a failure only when each is one it lists.
+   */
+  public List<String> escapeMessages(Timestamp since) {
+    List<String> ids = new ArrayList<String>();
+    try (Statement stmt = connection.createStatement();
+         ResultSet rs = stmt.executeQuery("SELECT MESSAGE_ID FROM TABLE(QSYS2.JOBLOG_INFO('*')) WHERE FROM_USER = USER "
+             + "AND MESSAGE_TYPE = 'ESCAPE' AND MESSAGE_TIMESTAMP > '" + since + "' ORDER BY MESSAGE_TIMESTAMP ASC")) {
+      while (rs.next()) ids.add(trim(rs.getString(1)));
+    } catch (SQLException e) {
+      throw new CompilerException("Error retrieving joblog", e);
+    }
+    return ids;
   }
 
   private static String sqlList(List<String> ids) {

@@ -165,13 +165,10 @@ final class FileDownload {
     return folder + "/" + STAGED_PREFIX + Long.toHexString(new SecureRandom().nextLong() & Long.MAX_VALUE) + ".txt";
   }
 
-  /* The copy made at 'staged', downloaded under 'name' (default: the Staging's) */
+  /* The copy made at 'staged', downloaded under 'name' or to 'dest' (the default name: the Staging's) */
   static ObjectNode handleStaged(JsonNode args, String staged, File project, Source source) throws Exception {
     Staging how = staging(args, staged);
-    ObjectNode copy = mapper.createObjectNode();
-    copy.put("path", staged);
-    copy.put("name", args.path("name").asText(how.name));
-    ObjectNode result = handle(copy, project, source);
+    ObjectNode result = download(staged, destination(args, project, how.name), project, source);
     if (!how.fromKey.equals("path")) result.remove("path");  // the copy's path: what was copied replaces it
     result.put(how.fromKey, how.from);
     result.put("note", how.note);
@@ -192,15 +189,57 @@ final class FileDownload {
   static ObjectNode handle(JsonNode args, File project, Source source) throws Exception {
     String path = args.path("path").asText("").trim();
     checkPath(path);
-    String name = checkName(args.path("name").asText(DataFetch.fileName(path)));
+    return download(path, destination(args, project, DataFetch.fileName(path)), project, source);
+  }
+
+  /*
+   * Where a download goes on this PC: 'dest' (a file, or a folder it goes into under its default name), project-relative
+   * or absolute, inside the project folder and not in .git, also once symbolic links are followed; else
+   * .mc/results/<name>. Checked before anything runs on the IBM i; nothing is created here but .mc/results.
+   */
+  static File destination(JsonNode args, File project, String defaultName) throws IOException {
+    if (!args.hasNonNull("dest")) return new File(resultsFolder(project), checkName(args.path("name").asText(defaultName)));
+    if (args.hasNonNull("name")) throw new IllegalArgumentException("Give 'name' (a file in .mc/results/) or 'dest' (a path), not both");
+    String given = args.get("dest").asText("").trim();
+    if (given.isEmpty() || given.indexOf('\0') >= 0) throw new IllegalArgumentException("'dest' is a path in the project folder, e.g. out/app.savf");
+    Path root = project.getCanonicalFile().toPath();
+    File dest = new File(given).isAbsolute() ? new File(given) : new File(project, given);
+    if (dest.isDirectory() || given.endsWith("/") || given.endsWith("\\")) dest = new File(dest, checkName(defaultName));
+    Path normal = dest.getAbsoluteFile().toPath().normalize();
+    Path within = normal.startsWith(project.getAbsoluteFile().toPath().normalize()) ? project.getAbsoluteFile().toPath().normalize()
+        : normal.startsWith(root) ? root : null;
+    /* the nearest folder that exists, symbolic links followed: the file must land below the project there too */
+    File existing = normal.toFile().getParentFile();
+    while (existing != null && !existing.exists()) existing = existing.getParentFile();
+    Path real = existing != null ? existing.getCanonicalFile().toPath() : null;
+    if (within == null || normal.equals(within) || real == null || !real.startsWith(root)
+        || dest.exists() && !dest.getCanonicalFile().toPath().startsWith(root)) {
+      throw new IllegalArgumentException("'dest' must be inside the project folder " + project.getAbsolutePath() + ": " + given);
+    }
+    for (Path part : within.relativize(normal)) if (part.toString().equalsIgnoreCase(".git")) gitRefused(given);
+    for (Path part : root.relativize(real)) if (part.toString().equalsIgnoreCase(".git")) gitRefused(given);
+    if (dest.isDirectory()) throw new IllegalArgumentException("'dest' names a folder: " + given);
+    return normal.toFile();
+  }
+
+  private static void gitRefused(String given) {
+    throw new IllegalArgumentException("'dest' is in the project's .git: " + given);
+  }
+
+  /* path on the IBM i into target on this PC, its folders made */
+  private static ObjectNode download(String path, File target, File project, Source source) throws Exception {
     long[] remote = source.stat(path);
     if (remote == null) throw new IllegalArgumentException(path + " is not a stream file on the IBM i (or this user cannot see it)");
     if (remote[0] > MAX_BYTES) throw new IllegalArgumentException(path + " is larger than 512 MB");
 
-    File results = resultsFolder(project);
-    File target = new File(results, name);
+    File folder = target.getParentFile();
+    if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("Cannot create " + folder);
+    if (!folder.getCanonicalFile().toPath().startsWith(project.getCanonicalFile().toPath())) {
+      throw new IOException(folder + " leads out of the project: nothing is written there");
+    }
+    boolean replaced = target.exists();
     /* into a new file next to the target, then moved over it: a failed copy never leaves half a file under its name */
-    File partial = DataFetch.partialFile(results, ".mc-download-");
+    File partial = DataFetch.partialFile(folder, ".mc-download-");
     try {
       source.get(path, partial);
       if (partial.length() != remote[0]) {
@@ -216,8 +255,10 @@ final class FileDownload {
     result.put("bytes", target.length());
     result.put("sha256", FileUpload.sha256(target));
     result.put("modified", new Timestamp(remote[1] * 1000L).toString().replaceAll("\\.0$", ""));
-    result.put("file", project.getCanonicalFile().toPath().relativize(target.toPath()).toString().replace('\\', '/'));
-    result.put("localPath", target.getPath());
+    Path real = target.getCanonicalFile().toPath();
+    result.put("file", project.getCanonicalFile().toPath().relativize(real).toString().replace('\\', '/'));
+    result.put("localPath", real.toString());
+    if (replaced) result.put("replaced", true);
     result.put("note", "Byte for byte: no CCSID conversion (an EBCDIC file stays EBCDIC)");
     return result;
   }

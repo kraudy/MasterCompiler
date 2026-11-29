@@ -32,13 +32,18 @@ import org.slf4j.LoggerFactory;
  *             end line, end col, msg id, sev char, sev num, msg length, msg text
  * File ids restart with every PROCESSOR block.
  *
- * SQLRPGLE: the SQL precompiler's block has FILEID 999 (its output, the temporary member
- * QTEMP/QSQLTEMP1(OBJECT)) and EXPANSION records for the code it inserted:
- *   EXPANSION 0 001 000333 000333 999 000423 000431
- *             version, source file id, source start, source end, 999, temp start, temp end
- * The RPG compiler then compiles the temporary member, so its errors are mapped back:
- * a temp line inside an expansion becomes the SQL statement's source line, any other temp
- * line is shifted back by the size of the expansions before it.
+ * A preprocessor's block names its output in PROCESSOR (output id) and FILEID; the next block compiles that output.
+ * SQLRPGLE with RPGPPOPT has two: the RPG pre-pass (source and /COPY members -> QTEMP/QSQLPRE(OBJ)), then the SQL
+ * precompiler (QSQLPRE -> QTEMP/QSQLTEMP1(OBJ)); the RPG compiler's errors are against QSQLTEMP1. Records seen:
+ *   FILEID    0 002 000003 039 /path/copy.rpgleinc ...      included at line 3 of the file that includes it
+ *   EXPANSION 0 001 000010 000010 999 000085 000092         input lines 10-10 of file 001 became output 85-92
+ *   EXPANSION 0 000 000000 000000 999 000004 000004         a line the pre-pass added (input 0: none)
+ *   FILEEND   0 002 000004                                  the file's last line (on the IBM i: its own lines)
+ * Each block's output is walked in order (Output): the file being read gives its lines one by one, an include starts
+ * after its line, an expansion's lines map to its statement, a FILEEND gives the rest of the file. A walk that does
+ * not add up (a step back, or not the output's own FILEEND count) is not used: then a line is only shifted back by the
+ * expansions before it, in the block's main input. An error is mapped from output to input until it reaches a file
+ * no block wrote (QSQLTEMP1 -> QSQLPRE -> the source or the copybook).
  */
 public final class EventFile {
   private static final Logger logger = LoggerFactory.getLogger(EventFile.class);
@@ -77,88 +82,220 @@ public final class EventFile {
 
   public static List<BuildReport.CompileError> parse(List<String> records, String baseDir) {
     List<BuildReport.CompileError> errors = new ArrayList<BuildReport.CompileError>();
-    Map<String, String> files = new HashMap<String, String>();                  // file id -> name, per processor
-    Map<String, SqlExpansion> expansions = new HashMap<String, SqlExpansion>(); // temp member -> original source
-    SqlExpansion precompile = null;  // set while reading the SQL precompiler's block
+    List<Map<String, String>> errorFiles = new ArrayList<Map<String, String>>();  // each error's block's files
+    List<String> errorIds = new ArrayList<String>();
+    Map<String, Output> outputs = new HashMap<String, Output>();  // a block's output member -> how it maps back
+    Map<String, String> files = new HashMap<String, String>();    // file id -> name, this block's
+    Output output = null;
+    String outputId = null;
+    String[] cut = null;  // a FILEID whose name goes on in FILEIDCONT: {id, length, name so far}
 
     for (String record : records) {
       if (record == null) continue;
       String line = record.trim();
+      String[] t = line.split("\\s+");
 
       if (line.startsWith("PROCESSOR")) {
-        files.clear();
-        precompile = null;
+        if (output != null) output.end();
+        files = new HashMap<String, String>();
+        outputId = t.length > 2 && toInt(t[2]) != 0 ? t[2] : null;
+        output = outputId != null ? new Output(files) : null;
+        cut = null;
+        continue;
+      }
+
+      if (line.startsWith("FILEIDCONT")) {
+        if (cut == null || t.length < 3 || !t[2].equals(cut[0])) continue;
+        String more = nameText(record);
+        int need = toInt(cut[1]) - cut[2].length();
+        cut[2] += more.substring(0, Math.min(need, more.length()));
+        if (cut[2].length() >= toInt(cut[1])) {
+          files.put(cut[0], cut[2].trim());
+          if (cut[0].equals(outputId)) outputs.put(memberName(cut[2]), output);
+          cut = null;
+        }
         continue;
       }
 
       if (line.startsWith("FILEID")) {
-        String[] t = line.split("\\s+", 6);  // FILEID ver id line len rest
-        if (t.length < 6) continue;
-        int length = toInt(t[4]);
-        String name = (t[5].length() >= length ? t[5].substring(0, length) : t[5]).trim();
-        if (name.isEmpty()) continue;  // no name: summary records
-        files.put(t[2], name);
-        if (t[2].equals(SqlExpansion.TEMP_FILE_ID)) {
-          precompile = new SqlExpansion();
-          expansions.put(memberName(name), precompile);
+        String[] f = line.split("\\s+", 6);  // FILEID ver id line len rest
+        if (f.length < 6) continue;
+        int length = toInt(f[4]);
+        if (length == 0) continue;  // no name: summary records
+        String name = nameText(record);  // as written: a name cut at the record's end may end in a blank
+        if (name.length() < length) {
+          cut = new String[] { f[2], String.valueOf(length), name };
+        } else {
+          files.put(f[2], name.substring(0, length).trim());
+          if (f[2].equals(outputId)) outputs.put(memberName(files.get(f[2])), output);
         }
+        if (output != null && !f[2].equals(outputId)) output.include(f[2], toInt(f[3]));
         continue;
       }
 
       if (line.startsWith("EXPANSION")) {
-        String[] t = line.split("\\s+");
-        if (precompile == null || t.length < 8) continue;
-        if (precompile.source == null) precompile.source = files.get(t[2]);
-        precompile.add(toInt(t[3]), toInt(t[6]), toInt(t[7]));
+        if (output != null && t.length >= 8 && t[5].equals(outputId)) output.expansion(t[2], toInt(t[3]), toInt(t[4]), toInt(t[6]), toInt(t[7]));
+        continue;
+      }
+
+      if (line.startsWith("FILEEND")) {
+        if (output != null && t.length >= 4) output.fileEnd(t[2], toInt(t[3]), t[2].equals(outputId));
         continue;
       }
 
       if (line.startsWith("ERROR")) {
-        String[] t = line.split("\\s+", 14);
-        if (t.length < 14) continue;
+        String[] e = line.split("\\s+", 14);
+        if (e.length < 14) continue;
         BuildReport.CompileError error = new BuildReport.CompileError();
-        String file = files.get(t[2]);
-        error.line = toInt(t[5]);
-        error.column = toInt(t[6]);
-        error.endLine = toInt(t[7]);
-        error.endColumn = toInt(t[8]);
-        error.id = t[9];
-        error.severity = toInt(t[11]);
-        error.message = t[13].trim();
-
-        SqlExpansion temp = file != null ? expansions.get(memberName(file)) : null;
-        if (temp != null && temp.source != null) {  // RPG error in the precompiler's output
-          file = temp.source;
-          error.line = temp.toSource(error.line);
-          error.endLine = temp.toSource(error.endLine);
-        }
-        error.file = file != null ? relative(file, baseDir) : null;
+        error.line = toInt(e[5]);
+        error.column = toInt(e[6]);
+        error.endLine = toInt(e[7]);
+        error.endColumn = toInt(e[8]);
+        error.id = e[9];
+        error.severity = toInt(e[11]);
+        error.message = e[13].trim();
         errors.add(error);
+        errorFiles.add(files);
+        errorIds.add(e[2]);
       }
+    }
+    if (output != null) output.end();
+
+    /* every block read: an error in an output goes back to the file it came from, through each preprocessor */
+    for (int i = 0; i < errors.size(); i++) {
+      BuildReport.CompileError error = errors.get(i);
+      String file = errorFiles.get(i).get(errorIds.get(i));
+      for (int hops = 0; file != null && hops < MAX_HOPS; hops++) {
+        Output from = outputs.get(memberName(file));
+        if (from == null) break;
+        String[] at = from.map(error.line);
+        if (at == null) break;
+        String[] endAt = error.endLine == error.line ? at : from.map(error.endLine);
+        int end = endAt != null && endAt[0].equals(at[0]) ? toInt(endAt[1]) : toInt(at[1]);
+        file = at[0];
+        error.line = toInt(at[1]);
+        error.endLine = end;
+      }
+      error.file = file != null ? relative(file, baseDir) : null;
     }
     return errors;
   }
 
-  /* Maps lines of the SQL precompiler's temporary member back to the original source */
-  private static final class SqlExpansion {
-    static final String TEMP_FILE_ID = "999";
+  /* A FILEID / FILEIDCONT record's text after its five fields and the one blank after them, blanks kept */
+  private static String nameText(String record) {
+    int at = 0;
+    for (int field = 0; field < 5; field++) {
+      while (at < record.length() && record.charAt(at) == ' ') at++;
+      while (at < record.length() && record.charAt(at) != ' ') at++;
+    }
+    return at < record.length() ? record.substring(at + 1) : "";
+  }
 
-    String source;                                     // original source path
-    final List<int[]> ranges = new ArrayList<int[]>(); // {source line, temp start, temp end}, in temp order
+  private static final int MAX_HOPS = 4;  // source -> pre-pass -> SQL -> compiler, and a guard against a loop
 
-    void add(int sourceLine, int tempStart, int tempEnd) {
-      if (tempEnd >= tempStart) ranges.add(new int[] { sourceLine, tempStart, tempEnd });
+  /* How a preprocessor's output lines map to its input files, read from its block's records */
+  private static final class Output {
+    final Map<String, String> files;          // the block's: names resolved when mapping (a FILEIDCONT completes them)
+    final List<int[]> segments = new ArrayList<int[]>();  // {out start, out end, file id index, first line, fixed 0|1}
+    final List<String> ids = new ArrayList<String>();    // file ids the segments name
+    final List<int[]> expansions = new ArrayList<int[]>(); // {out start, out end, input line or -1}: the fallback
+    final List<String[]> stack = new ArrayList<String[]>(); // {id, line read up to, including file id, its line}
+    String main;     // the block's first input file id
+    int at;          // the output's last line walked
+    Integer total;   // the output's own FILEEND
+    boolean adds = true;
+
+    Output(Map<String, String> files) {
+      this.files = files;
     }
 
-    int toSource(int tempLine) {
-      if (tempLine <= 0) return tempLine;
-      int inserted = 0;
-      for (int[] range : ranges) {
-        if (tempLine < range[1]) break;
-        if (tempLine <= range[2]) return range[0];  // generated code: the SQL statement's line
-        inserted += range[2] - range[1] + 1;
+    void include(String id, int line) {
+      if (stack.isEmpty()) {
+        if (main == null) main = id;
+        stack.add(new String[] { id, "0", null, "0" });
+        if (line != 0) adds = false;
+        return;
       }
-      return tempLine - inserted;
+      String[] top = stack.get(stack.size() - 1);
+      read(top, line - toInt(top[1]));  // the including file up to (with) the line that includes
+      stack.add(new String[] { id, "0", top[0], String.valueOf(line) });
+    }
+
+    void expansion(String inputId, int inputStart, int inputEnd, int outStart, int outEnd) {
+      expansions.add(new int[] { outStart, outEnd, toInt(inputId) == 0 ? -1 : inputStart });
+      if (stack.isEmpty() || outEnd < outStart) {
+        adds = false;
+        return;
+      }
+      String[] top = stack.get(stack.size() - 1);
+      read(top, outStart - 1 - at);  // the file's own lines up to the expansion
+      boolean added = toInt(inputId) == 0;  // the pre-pass added it: it belongs to the line that includes
+      String id = added ? (top[2] != null ? top[2] : top[0]) : inputId;
+      int line = added ? (top[2] != null ? toInt(top[3]) : toInt(top[1])) : inputStart;
+      segment(outStart, outEnd, id, line, true);
+      if (!added && inputId.equals(top[0]) && inputEnd > toInt(top[1])) top[1] = String.valueOf(inputEnd);
+      at = outEnd;
+    }
+
+    void fileEnd(String id, int lines, boolean isOutput) {
+      if (isOutput) {
+        total = lines;
+        return;
+      }
+      if (stack.isEmpty() || !stack.get(stack.size() - 1)[0].equals(id)) {
+        adds = false;
+        return;
+      }
+      String[] top = stack.remove(stack.size() - 1);
+      read(top, lines - toInt(top[1]));
+    }
+
+    void end() {
+      if (!stack.isEmpty() || total != null && total != at) adds = false;
+    }
+
+    /* count more lines of the file on top, one output line each */
+    private void read(String[] top, int count) {
+      if (count < 0) adds = false;
+      if (count <= 0) return;
+      segment(at + 1, at + count, top[0], toInt(top[1]) + 1, false);
+      at += count;
+      top[1] = String.valueOf(toInt(top[1]) + count);
+    }
+
+    private void segment(int start, int end, String id, int line, boolean fixed) {
+      if (start != at + 1) adds = false;  // the walk skipped or went back over output lines
+      ids.add(id);
+      segments.add(new int[] { start, end, ids.size() - 1, line, fixed ? 1 : 0 });
+    }
+
+    /* {file name, line} of an output line; null when the block named no input */
+    String[] map(int line) {
+      if (adds && line > 0) {
+        for (int[] s : segments) {
+          if (line >= s[0] && line <= s[1]) {
+            String name = files.get(ids.get(s[2]));
+            if (name != null) return new String[] { name, String.valueOf(s[4] == 1 ? s[3] : s[3] + line - s[0]) };
+          }
+        }
+      }
+      String name = main != null ? files.get(main) : null;
+      return name == null ? null : new String[] { name, String.valueOf(shiftBack(line)) };
+    }
+
+    /*
+     * The fallback: a line inside an expansion is its statement's line (an added one: the line before it), any other
+     * moves back by the expanded lines before it
+     */
+    private int shiftBack(int line) {
+      if (line <= 0) return line;
+      int inserted = 0;
+      for (int[] e : expansions) {
+        if (line < e[0]) break;
+        if (line <= e[1]) return e[2] >= 0 ? e[2] : e[0] - 1 - inserted;
+        inserted += e[1] - e[0] + 1;
+      }
+      return line - inserted;
     }
   }
 

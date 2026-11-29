@@ -31,6 +31,14 @@ final class ProtectedLibs {
     return new File(project, SpecGenerator.DEFAULT_BASE_NAME);
   }
 
+  /* The file MC as started reads it from (as the MCP server does): --base, a scan's mc-base.yaml, -f, else the --project folder's */
+  static File file(ArgParser parser) {
+    if (parser.getBaseFile() != null) return new File(parser.getBaseFile());
+    if (parser.hasScan()) return new File(parser.getScanRoot(), SpecGenerator.DEFAULT_BASE_NAME);
+    if (parser.hasFile()) return new File(parser.getYamlFile());
+    return parser.getProjectRoot() != null ? file(new File(parser.getProjectRoot()), parser.getSpecName()) : null;
+  }
+
   /* The libraries the file lists (empty: none, or no such file) */
   static List<String> read(File file) {
     return list(file, KEY);
@@ -48,6 +56,16 @@ final class ProtectedLibs {
     return values;
   }
 
+  /* --protected-libs / MC_PROTECTED_LIBS into a spec's list: added, never taking one away */
+  static List<String> add(List<String> libs, List<String> extra) {
+    for (String lib : extra) {
+      boolean there = false;
+      for (String have : libs) there |= have != null && have.trim().equalsIgnoreCase(lib);
+      if (!there) libs.add(lib);
+    }
+    return libs;
+  }
+
   /* What to do when it is missing: the exact line and the file it goes in */
   static String howToSet(File file) {
     return howToSet(file != null ? file.getAbsolutePath() : null, file != null && file.isFile());
@@ -60,6 +78,7 @@ final class ProtectedLibs {
           + "build.yaml, then add the line " + EXAMPLE + " to that build.yaml.";
     }
     return "Ask the user which libraries hold production data, then add this top-level line to " + path
-        + (exists ? "" : " (create the file)") + ": " + EXAMPLE + " (a YAML list of library names). " + REFUSALS + ". The spec is read at each call: no restart.";
+        + (exists ? "" : " (create the file)") + ": " + EXAMPLE + " (a YAML list of library names). " + REFUSALS + ". The spec is read at each call: no restart. "
+        + "For a throwaway project: --protected-libs PRODLIB1,PRODLIB2 (or MC_PROTECTED_LIBS) when MC starts.";
   }
 }

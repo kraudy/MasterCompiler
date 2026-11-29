@@ -468,6 +468,8 @@ public class MasterCompiler{
           reportTarget(key, existed, BuildReport.FAILED, command, error, targetStart);
           BuildReport.TargetResult result = report.targets.get(report.targets.size() - 1);
           result.failedAt = failedAt;
+          String why = "compile".equals(failedAt) ? result.compileError() : null;
+          if (why != null) result.error = why;  // what failed, not "Target compilation failed"
           if ("hook".equals(failedAt) || "tests".equals(failedAt)) result.failedCommand = failedCommand(e);
         }
 
@@ -1412,6 +1414,11 @@ public class MasterCompiler{
       /* MCP server: one IBM i job kept across tool calls; stdout becomes the protocol channel */
       /* --tool / --script: the same server over their requests; the exit code says whether a call failed */
       if (parser.isMcp()) {
+        String refused = RpcChannel.preflight(parser, ProtectedLibs.file(parser));
+        if (refused != null) {
+          logger.error(refused);
+          return 1;
+        }
         if (parser.isSsh()) return new SshMcpProxy(parser).serve();  // MC runs on the IBM i, reached over SSH
         return new McpServer(parser).serve();
       }
@@ -1495,6 +1502,7 @@ public class MasterCompiler{
       if (parser.getLocalProject() != null && spec.getBaseDirectory() != null) {
         moveCurDir(spec, parser.getLocalProject(), spec.getBaseDirectory());
       }
+      ProtectedLibs.add(spec.protectedLibs, parser.getProtectedLibs());
 
       compiler = new MasterCompiler(
             system,
