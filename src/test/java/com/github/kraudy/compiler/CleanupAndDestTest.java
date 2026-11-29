@@ -128,7 +128,8 @@ class CleanupAndDestTest {
     outsideArgs.put("dest", outside);
     JsonNode preview = text(ResultFiles.before(outsideArgs, project));
     assertFalse(preview.path("confirmed").asBoolean(true));
-    assertEquals(outside, preview.path("confirmWith").path("dest").asText(), "the exact file to confirm");
+    assertEquals(temp.toRealPath().resolve("elsewhere").resolve("rows.json").toString(), preview.path("confirmWith").path("dest").asText(),
+        "the exact file to confirm, its folders' real path (Windows: not the short name)");
     assertTrue(preview.path("next").asText().startsWith("Nothing was run"), preview.toString());
     assertFalse(new File(outside).exists());
     outsideArgs.put("confirm", true);
