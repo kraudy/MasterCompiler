@@ -236,7 +236,7 @@ class CleanupAndDestTest {
     assertEquals(1, own.size(), "only what exists");
     JsonNode listed = Inventory.listed(folder, own);
     assertEquals(1, listed.path("files").size(), listed.toString());
-    assertEquals(folder + "/app/a.txt", listed.path("files").get(0).path("path").asText());
+    assertEquals(home.toRealPath().resolve("app").resolve("a.txt").toString(), listed.path("files").get(0).path("path").asText());
     assertEquals(1, listed.path("folders").size(), "app, not mc nor .mc");
     assertEquals(home.resolve("mc").toRealPath().toString(), listed.path("notListed").get(0).asText());
     try {
