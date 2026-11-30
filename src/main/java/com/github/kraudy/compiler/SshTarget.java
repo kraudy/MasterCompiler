@@ -45,6 +45,11 @@ public final class SshTarget implements AutoCloseable {
     this.session = session;
   }
 
+  /* user@host:port: which IBM i and profile this connection is */
+  String where() {
+    return session.getUserName() + "@" + session.getHost() + ":" + session.getPort();
+  }
+
   /* The SSH port and where it came from: --ssh-port, the Code for IBM i connection's, IBMI_SSH_PORT, else 22 */
   static final class Port {
     final int number;

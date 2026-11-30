@@ -55,6 +55,10 @@ final class FileUpload {
 
   private static final ObjectMapper mapper = new ObjectMapper();
 
+  /* After a refusal for a folder the spec does not list */
+  static final String SPEC_READ = ". The spec is read at each call (no restart); when the folder is only for this task, "
+      + "take it out of the spec again afterwards and tell the user";
+
   private FileUpload() {}
 
   /* uploadFolders from the spec (build.yaml, else mc-base.yaml), checked */
@@ -136,7 +140,7 @@ final class FileUpload {
     List<String> allowed = folders(project);
     if (allowed.isEmpty()) {
       throw new IllegalArgumentException("The spec allows no upload folder. Ask the user which IFS folder files may go to "
-          + "and add uploadFolders: [/home/USER1/app] to build.yaml (or mc-base.yaml)");
+          + "and add uploadFolders: [/home/USER1/app] to build.yaml (or mc-base.yaml)" + SPEC_READ);
     }
     String requested = args.path("file").asText("").trim();
     if (requested.isEmpty()) throw new IllegalArgumentException("Give 'file': a file in the project folder");
@@ -148,7 +152,7 @@ final class FileUpload {
     for (File r : roots) fromAllowed |= local.toPath().startsWith(r.toPath());
     if (!fromAllowed) {
       throw new IllegalArgumentException(requested + " is outside the project folder and the spec's uploadSources: only "
-          + "those files are uploaded. Ask the user before adding a folder to uploadSources");
+          + "those files are uploaded. Ask the user before adding a folder to uploadSources" + SPEC_READ);
     }
     if (!local.isFile()) throw new IllegalArgumentException(requested + " is not a file");
     if (local.length() > MAX_BYTES) throw new IllegalArgumentException(requested + " is larger than 512 MB");
@@ -158,7 +162,7 @@ final class FileUpload {
     for (String f : allowed) inside |= within(to, f);
     if (!inside) {
       throw new IllegalArgumentException(to + " is not in the spec's uploadFolders " + allowed + ". Ask the user before "
-          + "adding a folder there");
+          + "adding a folder there" + SPEC_READ);
     }
     ObjectNode result = mapper.createObjectNode();
     result.put("file", local.toPath().startsWith(root.toPath())

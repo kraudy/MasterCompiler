@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -11,6 +12,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -25,6 +27,9 @@ import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import com.github.kraudy.compiler.CompilationPattern.ParamCmd;
+import com.github.kraudy.compiler.CompilationPattern.SysCmd;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -96,16 +101,31 @@ public class McpServer {
   /* Tools that change something (the IBM i, or a file a confirmed dest replaces anywhere on this PC): MCP's destructive hint */
   static final Set<String> DESTRUCTIVE = new HashSet<String>(java.util.Arrays.asList("build", "clean", "clean_remote",
       "call_program", "copy_rows", "upload_file", "cancel", "run_command", "debug_program", "screen_open", "screen_send",
-      "download_file", "download_object", "sql", "import_source"));
+      "download_file", "download_object", "sql", "import_source", "inventory"));
   /* A tool whose file goes on this PC: its dest checked before it runs (an error, or a preview when outside the project) */
   static final Map<String, BiFunction<JsonNode, File, ObjectNode>> BEFORE_ON_PC = new LinkedHashMap<String, BiFunction<JsonNode, File, ObjectNode>>();
   static {
     BEFORE_ON_PC.put("sql", ResultFiles::before);
     BEFORE_ON_PC.put("import_source", ImportDest::before);
+    BEFORE_ON_PC.put("inventory", ResultFiles::before);
   }
   static final String NO_PROJECT = "No project is open: MasterCompiler started outside a repository. Clone the repository "
       + "(git clone ...), then call open_project with its absolute path; or start the client in the repository folder.";
+  /* What a tool that needs a project says without one: the general text, and why for some */
+  static final Map<String, String> NO_PROJECT_WHY = new HashMap<String, String>();
+  static {
+    NO_PROJECT_WHY.put("inventory", " An inventory is saved in the project's .mc/inventory, where clean and inventory "
+        + "since read it: one taken right after open_project is a true before, since MC's own files (its jar, the "
+        + "project copy) are never listed.");
+  }
+
+  static String noProject(String tool) {
+    return NO_PROJECT + NO_PROJECT_WHY.getOrDefault(tool, "");
+  }
+
   static final String CAPABILITIES = "capabilities";
+  /* The system property naming MC's own folder on the IBM i (<home>/mc), which inventories leave out */
+  static final String OWN_FOLDER = "mc.own";
   static final int DEFAULT_BUILD_WAIT = 20;
   static final int MAX_WAIT = 120;
   private final java.util.concurrent.ExecutorService workers = java.util.concurrent.Executors.newCachedThreadPool(r -> {
@@ -282,8 +302,16 @@ public class McpServer {
   /* capabilities: what MC does for a need, from the catalog and these tools; no connection, no project */
   private ObjectNode capabilities(JsonNode args) {
     try {
-      return toolResult(pretty.writeValueAsString(Capabilities.load().answer(args.path("need").asText(""),
-          toolsList().path("tools"), !readOnlyMode, mapper)), false);
+      List<String> needs = new ArrayList<String>();  // needs, or need given as a list: each one checked
+      for (String key : new String[] { "need", "needs" }) {
+        if (args.path(key).isArray()) for (JsonNode n : args.get(key)) needs.add(n.asText(""));
+        else if (key.equals("needs") && args.hasNonNull(key)) needs.add(args.get(key).asText(""));
+      }
+      if (!needs.isEmpty() && args.path("need").isTextual()) needs.add(0, args.get("need").asText());
+      JsonNode tools = toolsList().path("tools");
+      Capabilities catalog = Capabilities.load();
+      return toolResult(pretty.writeValueAsString(needs.isEmpty() ? catalog.answer(args.path("need").asText(""), tools, !readOnlyMode, mapper)
+          : catalog.answer(needs, tools, !readOnlyMode, mapper)), false);
     } catch (JsonProcessingException e) {
       return toolResult(e.getMessage(), true);
     }
@@ -293,13 +321,18 @@ public class McpServer {
   private ObjectNode capabilitiesTool() {
     ObjectNode schema = mapper.createObjectNode();
     schema.put("type", "object");
-    schema.putObject("properties").putObject("need").put("type", "string").put("description", "What you want to do, "
+    ObjectNode props = schema.putObject("properties");
+    props.putObject("need").put("type", "string").put("description", "What you want to do, "
         + "in plain words (English or Spanish), e.g. \"save objects into a save file and download it\". Left out: the "
         + "whole index");
+    props.putObject("needs").put("type", "array").put("description", "Several needs checked in one call, e.g. each item "
+        + "of a wishlist or of feedback: each answered in short (what MC has for it, how, coverage, limits)")
+        .putObject("items").put("type", "string");
     return tool(CAPABILITIES, "What MasterCompiler already does for a need: the tool and its arguments (or the CLI "
-        + "option or spec key), an example, and whether MC covers it fully, partly or not, with its limits. Call it before "
-        + "saying MC lacks something, proposing a new MC feature or scripting around MC. Answers at once, without an IBM "
-        + "i connection or a project.", schema);
+        + "option or spec key), an example, and whether MC covers it fully, partly or not, with its limits. Before "
+        + "proposing a feature, writing a wishlist or feedback about MC, check each item here (needs: the whole list in "
+        + "one call): an item MC already has is not a wish. Call it too before saying MC lacks something or scripting "
+        + "around MC. Answers at once, without an IBM i connection or a project.", schema);
   }
 
   private ObjectNode initialize(JsonNode params) {
@@ -452,13 +485,37 @@ public class McpServer {
         + "saved inventory as it was saved, without taking a new one");
     invProps.putObject("offset").put("type", "integer").put("description", "Paging: the first entry of each list in the answer (default 0)");
     invProps.putObject("limit").put("type", "integer").put("description", "Paging: entries per list in the answer (default "
-        + Inventory.PAGE + "); counts has every list's size, more what is left, and save keeps everything");
+        + Inventory.PAGE + "; 0: the counts only); counts has every list's size, more what is left, and save keeps everything");
+    ObjectNode invLists = invProps.putObject("lists");
+    invLists.put("type", "array").put("description", "Only these lists in the answer (and in the file, with format), "
+        + "named as counts names them: objects, members, changedMembers, files, folders (ifs.files / ifs.folders: only "
+        + "the folder's), e.g. [\"objects\"] for a library's objects as csv; save still keeps everything");
+    invLists.putObject("items").put("type", "string");
+    ObjectNode invColumns = invProps.putObject("columns");
+    invColumns.put("type", "array").put("description", "With format: only these columns, in this order, some of "
+        + Inventory.ROW_COLUMNS + ", e.g. [\"name\", \"type\", \"attribute\"] (default: list, unless one list was "
+        + "asked, and the columns some entry has)");
+    invColumns.putObject("items").put("type", "string");
+    ObjectNode invFormat = invProps.putObject("format");
+    invFormat.put("type", "string");
+    invFormat.putArray("enum").add("csv").add("json").add("md");
+    invFormat.put("description", "Write every entry (not paged) to .mc/results/<file> (or dest) on this PC: a row per "
+        + "object, member, file or folder, its list first (not when lists names one), and the columns some entry has "
+        + "(or columns); the answer has the counts");
+    invProps.putObject("file").put("type", "string").put("description", "With format: the file name in .mc/results (default: inventory and the time)");
+    invProps.putObject("dest").put("type", "string").put("description", "With format, instead of file: " + DEST_DESCRIPTION.substring("Instead of name: ".length()));
+    invProps.putObject("confirm").put("type", "boolean").put("description", "Only for a dest outside the project folder: "
+        + "false (default) shows where it would write; true writes there, after the user agreed");
+    invProps.putObject("bom").put("type", "boolean").put("description", "format csv: true (default) starts the file with "
+        + "the UTF-8 byte order mark Excel needs; false leaves it out");
     tools.add(tool("inventory",
         "What a library holds now (objects with type, attribute, owner and creation time; source members with their "
         + "creation and change times) and, with ifs, what a folder holds (files and folders); library " + Inventory.NO_LIBRARY
         + " lists only the folder. Take one with save before a session and clean since: that name afterwards deletes only "
         + "what the session added (hooks, called programs and dumps included), after a preview; inventory since: that "
-        + "name lists it without deleting. Answers are paged (counts, more, offset). Reads only.",
+        + "name lists it without deleting. Answers are paged (counts, more, offset); format writes them all to a file. "
+        + "MC's own folders (its jar and project copy, the project's .mc) are never listed: they come and go with MC, so "
+        + "an inventory taken after MC started is a true before. Reads only on the IBM i (format with a dest writes a file on this PC).",
         inventory));
     if (parser.isSsh()) {
       ObjectNode cleanRemote = mapper.createObjectNode();
@@ -518,6 +575,8 @@ public class McpServer {
         + "as well, by the same paths (<LIB>/<SRCPF>/...), project-relative or absolute; a file already there stays "
         + "unless refresh: true. Not with into: repo. Outside the project folder only with confirm: true; never into a "
         + ".git or ~/.ssh, ~/.gnupg, ~/.aws, ~/.kube");
+    impProps.putObject("flat").put("type", "boolean").put("description", "With dest: true copies the files into dest by "
+        + "name alone, without the <LIB>/<SRCPF>/ folders (a second file of a name is not copied: notCopiedToDest)");
     impProps.putObject("confirm").put("type", "boolean").put("description", "Only for a dest outside the project folder: "
         + "false (default) shows where the sources would go, nothing imported; true imports and copies them there, after the user agreed");
     ObjectNode dry = impProps.putObject("dryRun");
@@ -588,9 +647,17 @@ public class McpServer {
         .put("description", "Exported procedure or data name, e.g. CALCTAX (as in CPD5D02 'Definition not found for symbol')");
     findExpProps.putObject("serviceProgram").put("type", "string")
         .put("description", "Instead of a symbol: list everything this service program (NAME or LIB/NAME) exports");
+    findExpProps.putObject("program").put("type", "string").put("description", "Instead: a program or service program "
+        + "(NAME, LIB/NAME, or with its type: LIB/NAME *SRVPGM): what it is bound to (modules, service programs with what "
+        + "each exports; QSYS's not listed)");
+    findExpProps.putObject("symbols").put("type", "array").put("description", "With program: its imports (procedure or "
+        + "data names, from the binder listing or the prototypes it calls): which bound service program resolves each")
+        .putObject("items").put("type", "string");
     tools.add(tool("find_export",
         "Who exports a symbol: service programs on the spec's library list, the binding directories there that list them, "
-        + "and project sources that export it. Use it on binder errors (CPD5D02, CPD5D03).",
+        + "and project sources that export it. Use it on binder errors (CPD5D02, CPD5D03). With program: what a program "
+        + "is bound to, and with symbols which bound service program resolves each import (the catalog views MC reads "
+        + "list exports, not a program's imports).",
         findExp));
 
     ObjectNode compareSchema = mapper.createObjectNode();
@@ -771,12 +838,18 @@ public class McpServer {
     objectProps.putObject("object").put("type", "string").put("description", "LIB/OBJ, e.g. MYLIB/CUSTMAST; a generic "
         + "name (MYLIB/ORD*) or MYLIB/*ALL saves every object of the types that matches");
     objectProps.putObject("objects").put("type", "array").put("description", "Instead of object: several objects of one "
-        + "library into one save file, e.g. [\"MYLIB/ORD100\", \"MYLIB/ORDSRV\"] (up to " + ObjectDownload.MAX_OBJECTS + ")")
+        + "library into one save file, e.g. [\"MYLIB/ORD100\", \"MYLIB/ORDSRV\"] (up to " + ObjectDownload.MAX_OBJECTS + "); "
+        + "with " + ObjectDownload.EACH + ": a save file each, of any library")
         .putObject("items").put("type", "string");
     objectProps.putObject("type").put("type", "string").put("description", "Object types to save, e.g. *FILE, *DTAARA, "
         + "or several: \"*FILE *DTAARA\"; *ALL for every object of that name (default " + ObjectDownload.DEFAULT_TYPES + ")");
     objectProps.putObject("dest").put("type", "string").put("description", DEST_DESCRIPTION);
     objectProps.putObject("confirm").put("type", "boolean").put("description", DOWNLOAD_CONFIRM);
+    objectProps.putObject(ObjectDownload.EACH).put("type", "boolean").put("description", "With objects: true saves each "
+        + "object into its own save file, all into dest (a folder) or .mc/results/, in one call (as the CLI's --download); "
+        + "the objects may be of several libraries, a generic name or *ALL is each object it matches. Each file is named by "
+        + "the object's own type, looked up first: LIB_OBJ.savf, LIB_OBJ.TYPE.savf when that name is there with several "
+        + "of the types; notFound lists what is not there. false (default): all in one save file");
     objectProps.putObject("dataCompression").put("type", "string").put("description", "SAVOBJ DTACPR: one of "
         + ObjectDownload.COMPRESSION + " (default: SAVOBJ's); *NO keeps the save file's bytes the same for the same objects");
     objectProps.putObject("name").put("type", "string").put("description", "File name in .mc/results/ (default "
@@ -1035,6 +1108,12 @@ public class McpServer {
     targets.put("description", "Build exactly these targets, in build order, and nothing else (no dependents): NAME, "
         + "NAME.TYPE (BASE36.SRVPGM; NAME.FILE: any file of that name, DSPF, PF, LF...) or the target keys impact returns. To rebuild a chain, pass impact's targets and "
         + "dependents. Not with files or since");
+    props.putObject("curlib").put("type", "string").put("description", "This call's current library (CHGCURLIB in the "
+        + "build job, after the server's --curlib and the spec's own library list hooks, so it wins): the targets the "
+        + "spec names without a library (*CURLIB) are built into it. Targets with a library of their own stay there. "
+        + "The job's library list comes back after the call");
+    props.putObject("libl").put("type", "string").put("description", "This call's user library list (CHGLIBL), e.g. "
+        + "\"APPLIB UTILLIB\": where the sources' files and service programs resolve. It comes back after the call");
     ObjectNode minSeverity = props.putObject("minSeverity");
     minSeverity.put("type", "integer");
     minSeverity.put("description", "Lowest message severity in the report (default 20: errors that stop a compile). "
@@ -1082,7 +1161,7 @@ public class McpServer {
     JsonNode args = params.path("arguments");
     if (name.equals(CAPABILITIES)) return capabilities(args);
     if (readOnlyMode) return callReadOnly(name, args);
-    if (!parser.hasProject() && !WITHOUT_PROJECT.contains(name)) return toolResult(NO_PROJECT, true);
+    if (!parser.hasProject() && !WITHOUT_PROJECT.contains(name)) return toolResult(noProject(name), true);
     if (BEFORE_ON_PC.containsKey(name) && !IBMiDotEnv.isIBMi()) {  // on the IBM i, the PC's side does it
       ObjectNode before = BEFORE_ON_PC.get(name).apply(args, projectDir());
       if (before != null) return before;
@@ -1189,7 +1268,7 @@ public class McpServer {
         case "spool":         return spool(args);
         case "upload_file":   return uploadFile(args);
         case "download_file": return downloadFile(args);
-        case "download_object": return downloadFile(args);
+        case "download_object": return downloadObject(args);
         case "run_command":   return runCommand(args);
         default:       return toolResult("Unknown tool: " + name, true);
       }
@@ -1446,11 +1525,64 @@ public class McpServer {
 
   private ObjectNode build(JsonNode args, boolean dryRun, BuildProgress progress) throws Exception {
     connect();
+    List<CommandObject> libraries = callLibraries(args);  // wrong names: refused before anything runs
+    if (libraries.isEmpty()) return built(args, dryRun, progress, libraries);
+    /* this call's curlib / libl: the job's own library list comes back after it, for the next call */
+    String before = SqlTools.libraryListCommand(connection, true);
+    ObjectNode result;
+    String notRestored = null;
+    try {
+      result = built(args, dryRun, progress, libraries);
+    } finally {
+      try (PreparedStatement ps = connection.prepareStatement("CALL QSYS2.QCMDEXC(?)")) {
+        ps.setString(1, before);
+        ps.execute();
+      } catch (SQLException e) {
+        notRestored = before + " failed: " + e.getMessage();
+        logger.warn(notRestored);
+        connectionGone = true;  // the next call gets a new job, with its own library list
+      }
+    }
+    if (notRestored == null) return result;
+    String note = notRestored + ". The next call starts a new build job (a sign-on), so this call's curlib / libl stop there";
+    String text = result.path("content").path(0).path("text").asText("");
+    boolean error = result.path("isError").asBoolean(false);
+    if (!text.trim().startsWith("{")) return toolResult(text + "\n\nlibraryListNotRestored: " + note, error);  // a refusal
+    ObjectNode report = (ObjectNode) mapper.readTree(text);
+    report.put("libraryListNotRestored", note);
+    return toolResult(pretty.writeValueAsString(report), error);
+  }
+
+  /* NAME, up to 10 letters, digits, _ # @ $ */
+  private static final Pattern LIBRARY = Pattern.compile("[A-Z0-9_#@$]{1,10}");
+
+  /*
+   * build / plan's curlib and libl: a CHGLIBL / CHGCURLIB after the server's own (--libl / --curlib, Code for IBM i's)
+   * and the spec's, so they win for this call; empty without them
+   */
+  static List<CommandObject> callLibraries(JsonNode args) {
+    List<CommandObject> hooks = new ArrayList<CommandObject>();
+    if (args.hasNonNull("libl")) {
+      List<String> libl = new ArrayList<String>();
+      for (String lib : args.get("libl").asText("").trim().toUpperCase(Locale.ROOT).split("[\\s,]+")) if (!lib.isEmpty()) libl.add(lib);
+      for (String lib : libl) if (!LIBRARY.matcher(lib).matches()) throw new IllegalArgumentException("'libl' holds library names: " + lib);
+      if (libl.isEmpty() || libl.size() > 250) throw new IllegalArgumentException("'libl' is 1 to 250 library names, e.g. \"APPLIB UTILLIB\"");
+      hooks.add(new CommandObject(SysCmd.CHGLIBL).put(ParamCmd.LIBL, String.join(" ", libl)));
+    }
+    if (args.hasNonNull("curlib")) {
+      String curlib = args.get("curlib").asText("").trim().toUpperCase(Locale.ROOT);
+      if (!LIBRARY.matcher(curlib).matches()) throw new IllegalArgumentException("'curlib' is a library name: " + curlib);
+      hooks.add(new CommandObject(SysCmd.CHGCURLIB).put(ParamCmd.CURLIB, curlib));
+    }
+    return hooks;
+  }
+
+  private ObjectNode built(JsonNode args, boolean dryRun, BuildProgress progress, List<CommandObject> libraries) throws Exception {
     BuildSpec spec = loadSpec();
     int hooksLeftOut = args.path("globalHooks").asBoolean(true) ? 0 : spec.leaveOutGlobalHooks();
     /* noOverwrite: a plan first; an object there that this project did not build stops it before anything runs */
     if (!dryRun && args.path("noOverwrite").asBoolean(parser.isNoOverwrite())) {
-      MasterCompiler check = compiler(args, spec, true, null);
+      MasterCompiler check = compiler(args, spec, true, null, libraries);
       check.build();
       List<String> foreign = FormerTargets.foreign(projectDir(), check.getReport());
       if (!foreign.isEmpty()) {
@@ -1459,7 +1591,7 @@ public class McpServer {
             + "this to the user; build with noOverwrite: false replaces them once they agree.", true);
       }
     }
-    MasterCompiler compiler = compiler(args, spec, dryRun, progress);
+    MasterCompiler compiler = compiler(args, spec, dryRun, progress, libraries);
     if (!dryRun) objectsChanged = true;  // also when it fails: what it compiled before is replaced
     compiler.build();
     BuildReport report = compiler.getReport();
@@ -1484,13 +1616,15 @@ public class McpServer {
   }
 
   /* A MasterCompiler for this call's selection (targets, files or since) */
-  private MasterCompiler compiler(JsonNode args, BuildSpec spec, boolean dryRun, BuildProgress progress) throws Exception {
+  private MasterCompiler compiler(JsonNode args, BuildSpec spec, boolean dryRun, BuildProgress progress,
+      List<CommandObject> libraries) throws Exception {
     MasterCompiler compiler = new MasterCompiler(system, connection, spec, dryRun,
         parser.isDebug(), parser.isVerbose(), false, false, parser.isNoMigrate());
     compiler.setCollectReport(true);
     compiler.setProgress(progress, jobWatch);
     Code4iConfig code4i = MasterCompiler.code4i(parser);
     compiler.setLibraryHooks(MasterCompiler.libraryHooks(parser, code4i));
+    compiler.setCallLibraries(libraries);  // after the spec's own library list commands: this call's win
     compiler.setPush(MasterCompiler.pushDir(parser, code4i, spec));
     /* One round trip should show every error: keep going unless the agent asks otherwise */
     compiler.setKeepGoing(!dryRun && args.path("keepGoing").asBoolean(true));
@@ -1733,12 +1867,22 @@ public class McpServer {
     String name = args.path("save").asText("").trim();
     String from = args.path("from").asText("").trim();
     int offset = Math.max(0, args.path("offset").asInt(0));
-    int limit = Math.max(1, Math.min(Inventory.MAX_FILES, args.path("limit").asInt(Inventory.PAGE)));
+    int limit = Math.max(0, Math.min(Inventory.MAX_FILES, args.path("limit").asInt(Inventory.PAGE)));
+    boolean toFile = ResultFiles.wanted(args);
+    if (toFile && (args.has("offset") || args.has("limit"))) {
+      return toolResult("format writes every entry to the file: leave out offset and limit", true);
+    }
     if (!name.isEmpty() && offset > 0) {
       return toolResult("save takes a new inventory: page through the saved one with from: \"" + name + "\" and offset", true);
     }
     ObjectNode answer;
+    Set<String> lists;
+    List<String> columns;
     try {
+      /* checked before a save replaces one */
+      lists = args.hasNonNull("lists") ? Inventory.lists(args.get("lists")) : null;
+      columns = args.hasNonNull("columns") ? Inventory.columns(args.get("columns")) : null;
+      if (columns != null && !toFile) return toolResult("columns is for the file: give format too", true);
       if (!from.isEmpty()) {
         if (!name.isEmpty() || !since.isEmpty() || !given.isEmpty() || folder != null) {
           return toolResult("from reads a saved inventory as it is: give it alone (with offset, limit)", true);
@@ -1756,7 +1900,7 @@ public class McpServer {
         answer.put("since", since + " (" + before.path("taken").asText() + ")");
         if (library != null) answer.put("library", library);
         if (listed != null) answer.put("folder", listed);
-        answer.setAll(Inventory.diff(before, Inventory.takeAgain(library != null ? reads() : null, library, listed)));
+        answer.setAll(Inventory.diff(before, Inventory.takeAgain(library != null ? reads() : null, library, listed, ownFolders())));
         answer.put("next", "Nothing was deleted: this is what is new since " + since + " (existedBefore: there before, "
             + "created again; changedMembers: there before, changed). clean with since: \"" + since + "\" deletes it, after a preview.");
       } else {
@@ -1766,7 +1910,7 @@ public class McpServer {
         String library = noLibrary ? null : given.isEmpty() ? currentLibrary() : given;
         if (library != null && !library.matches("[A-Z0-9#$@_]{1,10}")) return toolResult("'library' is a library name or " + Inventory.NO_LIBRARY, true);
         try {
-          answer = Inventory.take(reads, library, folder);
+          answer = Inventory.take(reads, library, folder, ownFolders());
         } catch (NoSuchFileException e) {
           return toolResult("No folder " + e.getMessage() + " on the IBM i (or this user cannot see it)", true);
         }
@@ -1777,10 +1921,23 @@ public class McpServer {
               + "with since: \"" + name + "\" only lists it");
         }
       }
+      if (lists != null) Inventory.only(answer, lists);  // after save: that keeps everything
     } catch (IllegalArgumentException | NoSuchFileException e) {
       return toolResult(e.getMessage(), true);
     }
+    if (toFile) {
+      ObjectNode result = toolResult(pretty.writeValueAsString(Inventory.rows(answer, lists, columns)), false);
+      return IBMiDotEnv.isIBMi() ? result : ResultFiles.finish(args, result, projectDir());  // over SSH, the PC side writes it
+    }
     return toolResult(pretty.writeValueAsString(Inventory.page(answer, offset, limit)), false);
+  }
+
+  /*
+   * What an inventory leaves out: MC's own folders, which come and go with MC (on the IBM i over SSH, <home>/mc with
+   * its jar and project copies: mc.own, set by the PC's side), and the project's .mc
+   */
+  private List<Path> ownFolders() {
+    return Inventory.own(System.getProperty(OWN_FOLDER), new File(projectDir(), ".mc").getPath());
   }
 
   /* The read-only connection, the library list set */
@@ -1816,7 +1973,7 @@ public class McpServer {
       user = system.getUserId();
     }
     String folder = before.path("ifs").path("folder").asText(null);
-    ObjectNode now = Inventory.takeAgain(connection, library, folder);
+    ObjectNode now = Inventory.takeAgain(connection, library, folder, ownFolders());
     JsonNode added = Inventory.diff(before, now);
     Map<String, String> fileOwners = new LinkedHashMap<String, String>();
     for (JsonNode o : now.path("objects")) if ("*FILE".equals(o.path("type").asText())) fileOwners.put(o.path("name").asText(), o.path("owner").asText());
@@ -1930,7 +2087,7 @@ public class McpServer {
       cleanPreviews.remove(name);
       /* What is still new now: the check after the clean, nothing to call for it; what was deleted stays said if it fails */
       try {
-        JsonNode after = Inventory.diff(before, Inventory.takeAgain(connection, library, folder));
+        JsonNode after = Inventory.diff(before, Inventory.takeAgain(connection, library, folder, ownFolders()));
         ObjectNode still = result.putObject("stillNewSince");
         for (String list : new String[] { "objects", "members", "files", "folders" }) {
           ArrayNode labels = still.putArray(list);
@@ -2583,6 +2740,26 @@ public class McpServer {
    * member or toCcsid: this job copies it into a stream file first. On the IBM i that copy is the whole answer (in
    * the project's .mc/results/ there): the proxy on the PC downloads and deletes it.
    */
+  /*
+   * download_object; eachObject: a save file per object, each its own download. On the IBM i the answer is the objects
+   * there (found): MasterCompiler on the PC saves and downloads each
+   */
+  private ObjectNode downloadObject(JsonNode args) throws Exception {
+    try {
+      ObjectDownload.Each request = ObjectDownload.each(args);
+      if (request == null) return downloadFile(args);
+      connectWithLibraryList();
+      ObjectNode found = ObjectDownload.found(connection, request);
+      if (IBMiDotEnv.isIBMi()) {
+        found.put("next", "MasterCompiler on the PC saves and downloads each of these objects into its own save file");
+        return toolResult(pretty.writeValueAsString(found), false);
+      }
+      return ObjectDownload.each(ObjectDownload.parts(request, found), found.get("notFound"), projectDir(), this::downloadFile);
+    } catch (IllegalArgumentException e) {
+      return toolResult(e.getMessage(), true);
+    }
+  }
+
   private ObjectNode downloadFile(JsonNode args) throws Exception {
     boolean staged = FileDownload.stageKind(args) != null;
     if (IBMiDotEnv.isIBMi()) {
@@ -2660,7 +2837,18 @@ public class McpServer {
   private ObjectNode findExport(JsonNode args) throws Exception {
     String symbol = args.path("symbol").asText("").trim();
     String serviceProgram = args.path("serviceProgram").asText("").trim();
-    if (symbol.isEmpty() && serviceProgram.isEmpty()) return toolResult("Give the 'symbol' (or a 'serviceProgram' to list)", true);
+    String program = args.path("program").asText("").trim();
+    if (!program.isEmpty()) {
+      if (!symbol.isEmpty() || !serviceProgram.isEmpty()) return toolResult("Give 'program' (with symbols), 'symbol' or 'serviceProgram': one of them", true);
+      connectWithLibraryList();
+      try {
+        return toolResult(pretty.writeValueAsString(new SqlTools().bindings(connection, program, Inventory.texts(args.path("symbols")))), false);
+      } catch (IllegalArgumentException e) {
+        return toolResult(e.getMessage(), true);
+      }
+    }
+    if (args.has("symbols")) return toolResult("symbols go with program: its imports, each resolved among what it is bound to", true);
+    if (symbol.isEmpty() && serviceProgram.isEmpty()) return toolResult("Give the 'symbol' (or a 'serviceProgram' to list, or a 'program')", true);
     connectWithLibraryList();
     if (symbol.isEmpty()) {
       try {

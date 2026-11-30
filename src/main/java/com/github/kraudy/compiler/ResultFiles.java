@@ -22,7 +22,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /*
- * sql with 'format': the whole result (SqlTools.queryForFile, read wherever the query ran) written on the PC to
+ * sql (and inventory) with 'format': the whole result (SqlTools.queryForFile, read wherever the query ran) written on the PC to
  * .mc/results/<file> (or dest: a path on the PC, outside the project only with confirm), so big results stay out of
  * the chat and the user can open or share them:
  *   csv      every value quoted, " doubled, NULL empty, UTF-8 with a BOM (Excel reads it right; bom: false leaves it out)
@@ -150,8 +150,9 @@ final class ResultFiles {
       for (int r = 0; r < Math.min(ROWS_IN_ANSWER, full.path("rows").size()); r++) first.add(full.path("rows").get(r));
       if (table != null) answer.put("insertInto", table);
       if (full.has("generatedColumns")) answer.set("generatedColumns", full.get("generatedColumns"));
+      if (full.has("about")) answer.set("about", full.get("about"));  // an inventory's counts and what it is of
       answer.put("next", "The whole result is in the file" + (args.hasNonNull("dest") ? "" : " (git-ignored, under .mc)")
-          + ". Tell the user where it is; read it from there instead of running the query again.");
+          + ". Tell the user where it is; read it from there instead of calling again.");
       return text(mapper.writeValueAsString(answer), false);
     } catch (IllegalArgumentException e) {
       return error(e.getMessage());
@@ -330,6 +331,7 @@ final class ResultFiles {
       if (base.contains(".")) base = base.substring(0, base.lastIndexOf('.'));
     } else {
       String from = table;
+      if (from == null && !args.has("statement")) from = "inventory";  // the inventory tool's file
       if (from == null) {
         Matcher m = ONLY_TABLE.matcher(args.path("statement").asText(""));
         from = m.find() ? m.group(2) : "result";

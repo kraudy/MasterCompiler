@@ -61,6 +61,7 @@ public class MasterCompiler{
   private List<TargetSelection> onlyTargets = null;  // --target: build just these, no dependents
   private boolean keepGoing = false;  // --keep-going: after a failure, build everything that does not depend on it
   private List<CommandObject> libraryHooks = new ArrayList<CommandObject>(); // --code4i / --libl / --curlib
+  private List<CommandObject> callLibraries = new ArrayList<CommandObject>(); // an MCP build / plan's curlib / libl
 
   private boolean compilationError = false;
   private int builtCount = 0;
@@ -142,6 +143,24 @@ public class MasterCompiler{
     this.libraryHooks = libraryHooks;
   }
 
+  public void setCallLibraries(List<CommandObject> callLibraries) {
+    this.callLibraries = callLibraries;
+  }
+
+  /*
+   * The global before hooks as the job runs them: the developer's library list (--libl / --curlib, Code for IBM i's),
+   * the spec's, and this call's curlib / libl right after the last library list command among them (CHGLIBL,
+   * CHGCURLIB, ADDLIBLE, RMVLIBLE; a Cmd's too), so they win and the hooks after it see them
+   */
+  private List<CommandObject> beforeHooks() {
+    List<CommandObject> hooks = new ArrayList<CommandObject>(libraryHooks);
+    hooks.addAll(globalSpec.before);
+    int at = 0;
+    for (int i = 0; i < hooks.size(); i++) if (BuildSpec.changesLibraryList(hooks.get(i))) at = i + 1;  // a Cmd's too
+    hooks.addAll(at, callLibraries);
+    return hooks;
+  }
+
   public void setKeepGoing(boolean keepGoing) {
     this.keepGoing = keepGoing;
   }
@@ -210,8 +229,10 @@ public class MasterCompiler{
     qualifyProjectObjects();
 
     try {
-      /* The build job gets the developer's library list (spec hooks run after it) */
-      globalSpec.before.addAll(0, libraryHooks);
+      /* The build job gets the developer's library list (spec hooks run after it, then a call's curlib / libl) */
+      List<CommandObject> before = beforeHooks();
+      globalSpec.before.clear();
+      globalSpec.before.addAll(before);
 
       /* Push local sources to the IFS; the job then compiles from that copy */
       if (push != null) {
@@ -805,15 +826,12 @@ public class MasterCompiler{
     }
   }
 
-  /* What *CURLIB will be once the job's hooks ran: the last CHGCURLIB among them, else the job's own */
+  /* What *CURLIB will be once the job's hooks ran: the last CURLIB a CHGCURLIB / CHGLIBL among them sets, else the job's own */
   private String buildCurLib() {
     String lib = null;
-    List<CommandObject> hooks = new ArrayList<CommandObject>(libraryHooks);
-    hooks.addAll(globalSpec.before);
-    for (CommandObject hook : hooks) {
-      boolean setsCurlib = hook.getSystemCommand() == SysCmd.CHGCURLIB || hook.getSystemCommand() == SysCmd.CHGLIBL;
-      String value = setsCurlib && hook.containsKey(ParamCmd.CURLIB) ? hook.get(ParamCmd.CURLIB) : null;
-      if (value != null && !value.trim().equalsIgnoreCase("*SAME")) lib = value.trim();
+    for (CommandObject hook : beforeHooks()) {
+      String value = BuildSpec.curlibSet(hook);  // a Cmd: CHGCURLIB's too
+      if (value != null) lib = value;
     }
     if (lib != null && !lib.startsWith("*")) return lib.toUpperCase();
     try {

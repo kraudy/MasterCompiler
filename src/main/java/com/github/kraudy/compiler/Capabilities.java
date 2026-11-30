@@ -44,6 +44,7 @@ final class Capabilities {
     public List<String> args = Collections.emptyList();
     public List<String> requires = Collections.emptyList();  // the args that are the capability: without them it is not here
     public List<String> see = Collections.emptyList();
+    public List<String> related = Collections.emptyList();  // entries shown with it: what MC has instead, or in steps
     public JsonNode example;
     public String cli;
     public String spec;
@@ -73,11 +74,17 @@ final class Capabilities {
   private static volatile Capabilities loaded;
 
   final List<Area> areas;
+  private final Map<String, Entry> byId = new HashMap<String, Entry>();
+  /* Words of the needs of more than COMMON entries (library, file, object): they tell entries apart less */
+  private final Set<String> common = new HashSet<String>();
+  static final int COMMON = 6;
 
   private Capabilities(List<Area> areas) {
     this.areas = areas;
+    for (Area area : areas) for (Entry e : area.entries) byId.put(e.id, e);
     for (Area area : areas) {
       for (Entry e : area.entries) {
+        for (String id : e.related) if (!byId.containsKey(id)) throw new IllegalStateException(e.id + ": no entry " + id);
         e.area = area;
         e.needWords = words(String.join(" ", e.needs) + " " + e.what + " " + e.id);
         e.phrases = new ArrayList<Set<String>>();
@@ -91,6 +98,9 @@ final class Capabilities {
         e.nameWords = words(String.join(" ", names));
       }
     }
+    Map<String, Integer> entries = new HashMap<String, Integer>();
+    for (Area area : areas) for (Entry e : area.entries) for (String word : e.needWords) entries.merge(word, 1, Integer::sum);
+    for (Map.Entry<String, Integer> w : entries.entrySet()) if (w.getValue() > COMMON) common.add(w.getKey());
   }
 
   /* The catalog in the jar, read once */
@@ -132,19 +142,25 @@ final class Capabilities {
   /*
    * How well an entry answers a need: 3 a word of its needs, 2 of its names, 1 of its tool's description; and 2 more
    * for each word of the need that one of its needs also has beyond the first (words asked together beat words
-   * found apart)
+   * found apart), and 3 more when the need is one of its needs as written. weigh: a common word of the needs (library)
+   * counts 1, to rank; unweighed, whether it is a match at all
    */
-  private static int score(Entry e, Set<String> need, Map<String, Set<String>> toolWords) {
+  private int score(Entry e, Set<String> need, Map<String, Set<String>> toolWords, boolean weigh) {
     Set<String> described = e.tool == null || !toolWords.containsKey(e.tool) ? Collections.<String>emptySet() : toolWords.get(e.tool);
     int score = 0;
-    for (String word : need) score += e.needWords.contains(word) ? 3 : e.nameWords.contains(word) ? 2 : described.contains(word) ? 1 : 0;
+    for (String word : need) {
+      int own = weigh && common.contains(word) ? 1 : 3;
+      score += e.needWords.contains(word) ? own : e.nameWords.contains(word) ? 2 : described.contains(word) ? 1 : 0;
+    }
     int together = 0;
+    boolean asWritten = false;
     for (Set<String> phrase : e.phrases) {
       int shared = 0;
       for (String word : need) if (phrase.contains(word)) shared++;
       together = Math.max(together, shared);
+      asWritten |= shared == need.size() && shared == phrase.size();
     }
-    return score + 2 * Math.max(0, together - 1);
+    return score + 2 * Math.max(0, together - 1) + (asWritten ? 3 : 0);
   }
 
   /*
@@ -171,24 +187,8 @@ final class Capabilities {
       return answer;
     }
     answer.put("need", need.trim());
-    Set<String> words = words(need);
-    Map<String, Set<String>> toolWords = toolWords(tools);
-    List<Entry> ranked = new ArrayList<Entry>();
-    Map<Entry, Integer> scores = new HashMap<Entry, Integer>();
-    for (Area area : areas) {
-      for (Entry e : area.entries) {
-        scores.put(e, score(e, words, toolWords));
-        ranked.add(e);
-      }
-    }
-    ranked.sort((x, y) -> scores.get(y) - scores.get(x));  // stable: the catalog's order between equals
-    int best = ranked.isEmpty() ? 0 : scores.get(ranked.get(0));
     ArrayNode matches = answer.putArray("matches");
-    for (Entry e : ranked) {
-      int score = scores.get(e);
-      if (matches.size() == MAX_MATCHES || score < MIN_SCORE || score * 2 < best) break;
-      matches.add(describe(e, here, withCli, mapper));
-    }
+    for (Entry e : matches(need, toolWords(tools))) matches.add(describe(e, here, withCli, mapper));
     if (matches.size() == 0) {
       answer.put("note", "No catalogued capability matched these words. That does not mean MC lacks it: do not say MC "
           + "does or does not do it yet. Reword the need (other words, the CL command or object type), or call "
@@ -200,6 +200,69 @@ final class Capabilities {
           + "upload_file, screen_open, cancel and a download outside the project need confirm: true after the user "
           + "agreed; build compiles at once.");
     }
+    return answer;
+  }
+
+  /*
+   * The entries that answer a need best: up to MAX_MATCHES, those at least half as good as the best, each followed by
+   * its related entries (what MC has instead of one it does not do, whatever their own score)
+   */
+  private List<Entry> matches(String need, Map<String, Set<String>> toolWords) {
+    List<Entry> best = best(need, toolWords);
+    List<Entry> matches = new ArrayList<Entry>();
+    for (Entry e : best) {
+      if (!matches.contains(e)) matches.add(e);
+      for (String id : e.related) if (!matches.contains(byId.get(id))) matches.add(byId.get(id));
+    }
+    return matches;
+  }
+
+  private List<Entry> best(String need, Map<String, Set<String>> toolWords) {
+    Set<String> words = words(need);
+    List<Entry> ranked = new ArrayList<Entry>();
+    Map<Entry, Integer> scores = new HashMap<Entry, Integer>();  // weighed: the ranking
+    for (Area area : areas) {
+      for (Entry e : area.entries) {
+        if (score(e, words, toolWords, false) < MIN_SCORE) continue;  // no match, however common its words
+        scores.put(e, score(e, words, toolWords, true));
+        ranked.add(e);
+      }
+    }
+    ranked.sort((x, y) -> scores.get(y) - scores.get(x));  // stable: the catalog's order between equals
+    int best = ranked.isEmpty() ? 0 : scores.get(ranked.get(0));
+    List<Entry> matches = new ArrayList<Entry>();
+    for (Entry e : ranked) {
+      if (matches.size() == MAX_MATCHES || scores.get(e) * 2 < best) break;
+      matches.add(e);
+    }
+    return matches;
+  }
+
+  /*
+   * A list of needs (a wishlist, feedback) checked in one call: each with its matches in short (what, how, coverage,
+   * limits when not full); one need at a time gives the arguments and an example
+   */
+  ObjectNode answer(List<String> needs, JsonNode tools, boolean withCli, ObjectMapper mapper) {
+    ObjectNode answer = mapper.createObjectNode();
+    Map<String, JsonNode> here = schemas(tools);
+    Map<String, Set<String>> toolWords = toolWords(tools);
+    ArrayNode checked = answer.putArray("checked");
+    int found = 0;
+    for (String need : needs) {
+      if (need == null || need.trim().isEmpty()) continue;
+      ObjectNode one = checked.addObject().put("need", need.trim());
+      ArrayNode matches = one.putArray("matches");
+      for (Entry e : matches(need, toolWords)) {
+        ObjectNode m = matches.addObject().put("id", e.id).put("what", e.what).put("how", how(e, here)).put("coverage", e.coverage);
+        if (!available(e, here, withCli)) m.put("availableHere", false);
+        if (e.limits != null) m.put("limits", e.limits);
+      }
+      if (matches.size() > 0) found++;
+      else one.put("note", "nothing catalogued matched: reword it before saying MC lacks it");
+    }
+    answer.put("next", found + " of " + checked.size() + " needs matched something MC has. Read each match before "
+        + "proposing it as new (coverage full: MC does it already; partial: see limits). capabilities with one need "
+        + "gives the arguments and an example.");
     return answer;
   }
 
@@ -271,8 +334,9 @@ final class Capabilities {
       if (!tools.isEmpty()) parts.add(area.summary + " (" + String.join(", ", tools) + ")");
     }
     return "MasterCompiler (MC) works with an IBM i from this repository. Before saying MC cannot do something, "
-        + "scripting around it, or proposing a new MC feature (feedback, a wishlist), call capabilities with each need: it answers without a connection, with the tool, its "
-        + "arguments, an example and whether MC covers it. MC does: " + String.join("; ", parts) + ".";
+        + "scripting around it, or proposing a new MC feature (feedback, a wishlist), call capabilities: need for one, "
+        + "needs: [...] for a whole list in one call. It answers without a connection, with the tool, its arguments, an "
+        + "example and whether MC covers it. MC does: " + String.join("; ", parts) + ".";
   }
 
   /* One line per area: what each entry does and how, for the entries a client here can use (no 'none') */

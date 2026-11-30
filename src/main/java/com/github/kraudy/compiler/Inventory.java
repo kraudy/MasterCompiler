@@ -2,21 +2,26 @@ package com.github.kraudy.compiler;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.stream.Stream;
+import java.util.Set;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -32,7 +37,8 @@ import io.github.theprez.dotenv_ibmi.IBMiDotEnv;
  * that name deletes only what is new (or created again) since: what hooks (CRTDUPOBJ, CRTDTAARA), called programs and
  * dumps left, not only what MC's builds made. What existed before and was created again or changed (an EVFEVENT
  * member a compile rewrote) is said as such. Folders are listed where MC runs on the IBM i (over SSH), without
- * following symbolic links.
+ * following symbolic links, and without MC's own folders (its jar and project copies, the project's .mc): those come
+ * and go with MC, so an inventory taken after MC started is as good as one before it.
  */
 final class Inventory {
   static final String FOLDER = ".mc/inventory";
@@ -42,6 +48,16 @@ final class Inventory {
   /* The lists of an inventory or a diff, and where each is in it */
   static final String[][] LISTS = { { "objects" }, { "members" }, { "changedMembers" }, { "ifs", "files" }, { "ifs", "folders" },
       { "files" }, { "folders" } };
+  /* An inventory's entries as rows (format: csv, json, md): one column per key any list has, and the list's name */
+  static final String[] COLUMNS = { "name", "type", "attribute", "owner", "file", "member", "path", "size", "link", "created",
+      "changed", "modified", "existedBefore" };
+  /* A row's first column: the list it is of */
+  static final String LIST = "list";
+  static final List<String> ROW_COLUMNS = new ArrayList<String>();
+  static {
+    ROW_COLUMNS.add(LIST);
+    Collections.addAll(ROW_COLUMNS, COLUMNS);
+  }
   private static final ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
 
   /* object type -> the command that deletes it (%s: LIB/NAME); a type without one is listed, not deleted */
@@ -61,12 +77,27 @@ final class Inventory {
 
   private Inventory() {}
 
-  /* Now: the library's objects and source members (none for a null library), and the folder's files when one is given */
-  static ObjectNode take(Connection c, String library, String folder) throws Exception {
+  /* MC's own folders that exist, as real paths: what an inventory leaves out */
+  static List<Path> own(String... folders) {
+    List<Path> own = new ArrayList<Path>();
+    for (String folder : folders) {
+      if (folder == null || folder.isEmpty()) continue;
+      try {
+        own.add(Paths.get(folder).toRealPath());
+      } catch (IOException | SecurityException notThere) { /* nothing to leave out */ }
+    }
+    return Collections.unmodifiableList(own);
+  }
+
+  /*
+   * Now: the library's objects and source members (none for a null library), and the folder's files when one is
+   * given, without the folders in 'skip' (real paths: MC's own) below it
+   */
+  static ObjectNode take(Connection c, String library, String folder, Collection<Path> skip) throws Exception {
     ObjectNode inv = mapper.createObjectNode();
     inv.put("taken", LocalDateTime.now().withNano(0).toString());
     if (library == null) {
-      if (folder != null) inv.set("ifs", files(folder));
+      if (folder != null) inv.set("ifs", files(folder, skip));
       return inv;
     }
     inv.put("library", library);
@@ -94,30 +125,59 @@ final class Inventory {
         }
       }
     }
-    if (folder != null) inv.set("ifs", files(folder));
+    if (folder != null) inv.set("ifs", files(folder, skip));
     return inv;
   }
 
-  /* The folder's files and folders below it (not following symbolic links), at most MAX_FILES of each; only where MC runs on the IBM i */
-  static ObjectNode files(String folder) throws IOException {
+  /*
+   * The folder's files and folders below it (not following symbolic links), at most MAX_FILES of each, without the
+   * folders in skip (each named in notListed when it is there); only where MC runs on the IBM i
+   */
+  static ObjectNode files(String folder, Collection<Path> skip) throws IOException {
     if (!IBMiDotEnv.isIBMi()) {
       throw new IllegalArgumentException("'ifs' is listed by MasterCompiler on the IBM i (the server with --ssh): this "
           + "one runs on the PC");
     }
     if (!folder.startsWith("/") || folder.trim().equals("/")) throw new IllegalArgumentException("'ifs' is an absolute folder, not /");
+    return listed(folder, skip);
+  }
+
+  /* files' listing, wherever it runs */
+  static ObjectNode listed(String folder, Collection<Path> skip) throws IOException {
     Path root = Paths.get(folder).toRealPath();
+    for (Path own : skip) {
+      if (root.startsWith(own)) {
+        throw new IllegalArgumentException(folder + " is MC's own folder " + own + " (its jar, the project copies): MC never "
+            + "takes inventory of it, so clean since never deletes there; clean_remote deletes MC's own files");
+      }
+    }
     ObjectNode ifs = mapper.createObjectNode();
     ifs.put("folder", root.toString());
     ArrayNode files = ifs.putArray("files");
     ArrayNode folders = ifs.putArray("folders");
-    try (Stream<Path> walk = Files.walk(root)) {  // walk does not follow links unless asked
-      for (Path p : (Iterable<Path>) walk::iterator) {
-        BasicFileAttributes a = Files.readAttributes(p, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (p.equals(root)) continue;
+    ArrayNode notListed = mapper.createArrayNode();
+    Files.walkFileTree(root, new SimpleFileVisitor<Path>() {  // links are not followed: no FOLLOW_LINKS
+      @Override
+      public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes a) {
+        if (dir.equals(root)) return FileVisitResult.CONTINUE;
+        if (skip.contains(dir)) {
+          notListed.add(dir.toString());
+          return FileVisitResult.SKIP_SUBTREE;
+        }
+        return add(dir, a) ? FileVisitResult.CONTINUE : FileVisitResult.TERMINATE;
+      }
+
+      @Override
+      public FileVisitResult visitFile(Path file, BasicFileAttributes a) {
+        return add(file, a) ? FileVisitResult.CONTINUE : FileVisitResult.TERMINATE;
+      }
+
+      /* false: its list is full (truncated) */
+      private boolean add(Path p, BasicFileAttributes a) {
         ArrayNode list = a.isDirectory() ? folders : files;
         if (list.size() >= MAX_FILES) {
           ifs.put("truncated", true);
-          break;
+          return false;
         }
         ObjectNode f = list.addObject().put("path", p.toString());
         if (!a.isDirectory()) f.put("size", a.size());
@@ -126,7 +186,12 @@ final class Inventory {
         try {
           f.put("owner", Files.getOwner(p, LinkOption.NOFOLLOW_LINKS).getName());
         } catch (Exception unknown) { /* no owner on this file system */ }
+        return true;
       }
+    });
+    if (notListed.size() > 0) {
+      ifs.set("notListed", notListed);
+      ifs.put("notListedWhy", "MC's own folders (its jar, the project copy, the project's .mc): they come and go with MC");
     }
     return ifs;
   }
@@ -182,9 +247,24 @@ final class Inventory {
     return e.path(key).asText() + (key2 != null ? " " + e.path(key2).asText() : "");
   }
 
-  /* An answer's copy: each list cut to [offset, offset + limit), with how many there are (count) and what is left (more) */
+  /*
+   * An answer's copy: each list cut to [offset, offset + limit), with how many there are (count) and what is left
+   * (more); limit 0: the counts only, without the lists
+   */
   static ObjectNode page(JsonNode whole, int offset, int limit) {
     ObjectNode page = whole.deepCopy();
+    if (limit == 0) {
+      ObjectNode counts = page.putObject("counts");
+      for (String[] where : LISTS) {
+        JsonNode parent = where.length == 1 ? page : page.path(where[0]);
+        String name = where[where.length - 1];
+        if (!parent.path(name).isArray()) continue;
+        counts.put(String.join(".", where), parent.get(name).size());
+        ((ObjectNode) parent).remove(name);
+      }
+      page.put("countsOnly", "limit 0: how many of each, without the lists (limit: 1 to " + MAX_FILES + " lists them)");
+      return page;
+    }
     ObjectNode counts = mapper.createObjectNode();
     ObjectNode more = mapper.createObjectNode();
     for (String[] where : LISTS) {
@@ -210,6 +290,85 @@ final class Inventory {
             + "inventory to page through with from)");
     }
     return page;
+  }
+
+  /*
+   * The whole answer (an inventory, or what is new since one) as a query result for ResultFiles: a row per entry of
+   * every list, its list's name first (left out when one list was asked: lists), and the columns some entry has; with
+   * columns, those in that order. 'about' is the rest, the lists' counts in it
+   */
+  static ObjectNode rows(JsonNode whole, Set<String> lists, List<String> columns) {
+    List<JsonNode> found = new ArrayList<JsonNode>();
+    List<String> names = new ArrayList<String>();
+    Set<String> used = new LinkedHashSet<String>();
+    if (lists == null || lists.size() > 1) used.add(LIST);
+    for (String[] where : LISTS) {
+      JsonNode list = where.length == 1 ? whole.path(where[0]) : whole.path(where[0]).path(where[1]);
+      if (list.size() == 0) continue;
+      found.add(list);
+      names.add(where[where.length - 1]);
+      for (JsonNode e : list) for (String c : COLUMNS) if (e.hasNonNull(c)) used.add(c);
+    }
+    List<String> shown = new ArrayList<String>();
+    if (columns != null) shown.addAll(columns);
+    else for (String c : ROW_COLUMNS) if (used.contains(c)) shown.add(c);  // in COLUMNS' order
+    ObjectNode full = mapper.createObjectNode();
+    ArrayNode header = full.putArray("columns");
+    for (String c : shown) header.addObject().put("name", c);
+    ArrayNode rows = full.putArray("rows");
+    for (int i = 0; i < found.size(); i++) {
+      for (JsonNode e : found.get(i)) {
+        ArrayNode row = rows.addArray();
+        for (String c : shown) {
+          if (c.equals(LIST)) row.add(names.get(i));
+          else if (e.hasNonNull(c)) row.add(e.get(c).asText());
+          else row.addNull();
+        }
+      }
+    }
+    full.set("about", page(whole, 0, 0));
+    return full;
+  }
+
+  /* columns: some of ROW_COLUMNS, in the order given; checked before anything is taken or saved */
+  static List<String> columns(JsonNode columns) {
+    Set<String> wanted = new LinkedHashSet<String>();
+    for (JsonNode c : columns.isArray() ? columns : mapper.createArrayNode().add(columns)) wanted.add(c.asText("").trim());
+    for (String c : wanted) {
+      if (!ROW_COLUMNS.contains(c)) throw new IllegalArgumentException("'columns' are some of " + ROW_COLUMNS + ": " + c);
+    }
+    if (wanted.isEmpty()) throw new IllegalArgumentException("'columns' names at least one of " + ROW_COLUMNS);
+    return new ArrayList<String>(wanted);
+  }
+
+  /*
+   * lists: the lists named, as counts names them (objects, members, changedMembers, ifs.files, ifs.folders, files,
+   * folders; files / folders: the folder's and since's); checked before anything is taken or saved
+   */
+  static Set<String> lists(JsonNode lists) {
+    Set<String> wanted = new LinkedHashSet<String>();
+    for (JsonNode l : lists.isArray() ? lists : mapper.createArrayNode().add(lists)) wanted.add(l.asText("").trim());
+    Set<String> known = new LinkedHashSet<String>();
+    for (String[] where : LISTS) {
+      known.add(String.join(".", where));
+      known.add(where[where.length - 1]);
+    }
+    for (String l : wanted) {
+      if (!known.contains(l)) throw new IllegalArgumentException("'lists' names lists of the answer, some of " + known + ": " + l);
+    }
+    if (wanted.isEmpty()) throw new IllegalArgumentException("'lists' names at least one list, some of " + known);
+    return wanted;
+  }
+
+  /* Only the lists wanted in the answer; the others are left out */
+  static void only(ObjectNode whole, Set<String> wanted) {
+    for (String[] where : LISTS) {
+      String name = where[where.length - 1];
+      if (wanted.contains(String.join(".", where)) || wanted.contains(name)) continue;
+      JsonNode parent = where.length == 1 ? whole : whole.path(where[0]);
+      if (parent.isObject()) ((ObjectNode) parent).remove(name);
+    }
+    whole.put("lists", String.join(" ", wanted) + " only (lists)");
   }
 
   static List<String> texts(JsonNode array) {
@@ -264,9 +423,9 @@ final class Inventory {
   }
 
   /* Now, for a diff with an earlier inventory: its folder only while it is the same one (rootChanged says why not) */
-  static ObjectNode takeAgain(Connection c, String library, String folder) throws Exception {
+  static ObjectNode takeAgain(Connection c, String library, String folder, Collection<Path> skip) throws Exception {
     boolean same = folder == null || sameRoot(folder);
-    ObjectNode now = take(c, library, same ? folder : null);
+    ObjectNode now = take(c, library, same ? folder : null, skip);
     if (!same) {
       now.put("rootChanged", folder + " is no longer the folder the inventory listed (gone, or a symbolic link now): its files are not compared");
       now.putObject("ifs").put("truncated", true);  // nothing there is deleted

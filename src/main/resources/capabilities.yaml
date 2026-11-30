@@ -4,7 +4,8 @@
 # of the MCP tool's schema: their descriptions come from it), requires (those args without which it is not that
 # capability: a server whose tool lacks them does not offer it), see (other tools that go with it), example (arguments,
 # checked against the schema), cli (options, checked against ArgParser), spec (keys of the YAML spec), coverage
-# (full, partial: some of it or in steps, none: MC does not do it, say so), limits.
+# (full, partial: some of it or in steps, none: MC does not do it, say so), limits, related (ids of entries shown
+# with it whenever it matches: what MC has instead of a none, or the steps of a partial).
 areas:
   - name: Build
     summary: compile
@@ -55,10 +56,22 @@ areas:
         args: [globalHooks]
       - id: protect
         what: keep MC's programs and tools off production libraries
-        needs: [production data, protect libraries, protected libs, safety, do not write production, librerias de produccion]
+        needs: [production data, protect libraries, protected libs, production library names, safety, do not write production, librerias de produccion]
         spec: "protectedLibs: [PRODLIB]"
         cli: "--protected-libs PRODLIB (or MC_PROTECTED_LIBS)"
         limits: "A build fails a target whose RPG or COBOL program can write a file that resolves to one (F-specs, embedded SQL; not overrides or dynamic SQL). run_command refuses a command naming one (and all but display commands while none is set), call_program a program that can write there, copy_rows never writes there. Hooks run CL as written: their effects are not checked."
+      - id: other-library
+        what: build or plan into another library, with another library list (curlib, libl)
+        needs: [build into another library, same targets into another library, rebuild into another library, compile into another library, change the current library for the build, build with another library list, curlib for a build, libl for a build, compilar en otra biblioteca, recompilar en otra biblioteca, compilar con otra lista de bibliotecas]
+        tool: build
+        args: [curlib, libl]
+        requires: [curlib]
+        see: [plan, status]
+        example: {curlib: "TESTLIB", libl: "APPLIB UTILLIB"}
+        cli: "--curlib TESTLIB --libl APPLIB"
+        spec: "before: - Cmd: CHGCURLIB CURLIB(TESTLIB)"
+        coverage: full
+        limits: "curlib moves the targets the spec names without a library (*CURLIB); a target with a library of its own stays there. On build and plan the call's curlib and libl run after the server's --curlib / --libl (or Code for IBM i's) and the spec's own library list hooks (a Cmd: one too), so they win, and the job's library list is put back after the call; the report's currentLibrary and libraryList say what the build used."
       - id: no-overwrite
         what: refuse to replace objects this project did not build
         needs: [do not overwrite, someone else's object, replace objects safely, no sobrescribir]
@@ -76,12 +89,21 @@ areas:
         args: [confirm, formerTargets]
       - id: session-clean
         what: what a session added, then delete only that
-        needs: [snapshot library, what changed in the library, leftovers, undo session, inventory, list library objects, que quedo en la libreria]
+        needs: [snapshot library, before snapshot, inventory before opening the project, what changed in the library, what is in the current library, leftovers, undo session, inventory, list library objects, inventory to csv, que quedo en la libreria, que hay en la libreria]
         tool: inventory
-        args: [library, ifs, save, since]
+        args: [library, ifs, save, since, format, dest]
         see: [clean, clean_remote]
         example: {save: "before"}
-        limits: "clean with since: the inventory's name previews and deletes what is new since it (also new empty IFS folders); what was there before and was created again or rewritten (EVFEVENT) is named, not taken for new. Confirmed, it lists what is still new."
+        limits: "clean with since: the inventory's name previews and deletes what is new since it (also new empty IFS folders); what was there before and was created again or rewritten (EVFEVENT) is named, not taken for new. Confirmed, it lists what is still new. It needs an open project (it is saved in the project's .mc/inventory): clone and open_project first, then inventory with save; MC's own folders (its jar and project copy) are never in an inventory, so the one taken right after open_project is a true before. format (csv, json, md) and dest write every entry to a file."
+      - id: library-to-file
+        what: a library's objects or members, or a folder's files, into a csv / json / md file
+        needs: [objects of a library as csv, list library objects to a file, export object list, members to csv, library contents to excel, objetos de una libreria a csv]
+        tool: inventory
+        args: [library, ifs, lists, columns, format, dest]
+        requires: [lists]
+        see: [sql]
+        example: {library: "APPLIB", lists: ["objects"], columns: ["name", "type", "attribute"], format: "csv", dest: "out/objects.csv"}
+        limits: "A row per entry. With one list in lists there is no list column, and the columns are those its entries have (objects: name, type, attribute, owner, created); columns picks them and their order (list among them when several lists are asked). Objects come from OBJECT_STATISTICS: for other columns or another system's library, sql with format. Needs an open project (the file goes under it): open_project first."
       - id: verify-cleanup
         what: check a cleanup, list an IFS folder
         needs: [verify cleanup, check the cleanup, what is left, list ifs folder, folder contents, ls a folder, files in a folder, verificar limpieza, listar carpeta]
@@ -89,7 +111,7 @@ areas:
         args: [since, library, ifs, offset, limit]
         see: [clean_remote]
         example: {library: "*NONE", ifs: "/home/USER1/app"}
-        limits: "since: a saved inventory's name lists what is still new, deleting nothing. clean_remote's own answer is the check after it (stillNewSince, remains): a call after clean_remote uploads MC again."
+        limits: "since: a saved inventory's name lists what is still new, deleting nothing; limit 0: the counts only. clean_remote's own answer is the check after it (stillNewSince, remains): a call after clean_remote uploads MC again."
       - id: clean-remote
         what: end a trial, delete MC's own files on the IBM i
         needs: [clean up the ibm i, remove mc from the ibm i, end the trial, delete the uploaded copy, remove the jar, cleanup after the session, limpiar el ibm i, borrar mc del ibm i]
@@ -98,7 +120,7 @@ areas:
         see: [inventory, clean]
         example: {since: "before"}
         cli: "--clean-remote --remote"
-        limits: "Only over SSH (--mcp --ssh). since: what the session added first, then MC's copy and jar; the answer says what is left, so no call is needed after it."
+        limits: "Only over SSH (--mcp --ssh). since: what the session added first, then MC's copy and jar; the answer says what is left (remains.jars: each jar, whether this MC server uploaded it), so no call is needed after it."
       - id: compare-libraries
         what: whole libraries side by side
         needs: [compare two libraries, diff libraries, library differences, comparar librerias]
@@ -123,9 +145,9 @@ areas:
         what: bring source members from the IBM i into the repository
         needs: [import sources, source members to git, export members, download source code, traer fuentes]
         tool: import_source
-        args: [objects, members, into, dest]
+        args: [objects, members, into, dest, flat]
         cli: "--import LIB/SRCPF -o repo"
-        limits: "dest: a folder on this PC the reference copies go to as well (outside the project with confirm: true)."
+        limits: "dest: a folder on this PC the reference copies go to as well (outside the project with confirm: true); flat: true without the <LIB>/<SRCPF>/ folders."
       - id: find-source
         what: where an object was compiled from
         needs: [source of a program, which member, compiled from, external programs, donde esta el fuente]
@@ -161,6 +183,14 @@ areas:
         tool: find_export
         args: [symbol, serviceProgram]
         example: {symbol: "CALCTAX"}
+      - id: program-bindings
+        what: what a program is bound to; who resolves each import
+        needs: [program imports, who resolves each import, bound service programs, bound modules, what is a program bound to, list imports of a program, dspsrvpgm, dsppgm, enlaces de un programa]
+        coverage: partial
+        tool: find_export
+        args: [program, symbols]
+        example: {program: "MYLIB/ORD100", symbols: ["CALCTAX"]}
+        limits: "The catalog views MC reads have the bound modules and service programs and their exports, not a program's import list: give the imports in symbols (from the binder listing or the prototypes it calls) and each comes back with the bound service program that exports it."
       - id: compare-object
         what: the same object here and on another system
         needs: [compare object, is production running my change, same program on both systems, comparar objeto]
@@ -191,18 +221,19 @@ areas:
         limits: "dest outside the project folder needs confirm: true (a preview first)."
       - id: download-object
         what: objects in a save file, to this PC
-        needs: [save file, savf, savobj, export objects, backup an object, export_savf, download objects, crtsavf, guardar objetos, exportar objetos]
+        needs: [save file, savf, savobj, export objects, backup an object, export_savf, download objects, crtsavf, one save file per object, a savf for each object, guardar objetos, exportar objetos]
         tool: download_object
-        args: [object, objects, type, dataCompression, dest]
+        args: [object, objects, eachObject, type, dataCompression, dest]
         example: {object: "MYLIB/ORD100", type: "*PGM", dataCompression: "*NO", dest: "out/"}
         cli: "--download MYLIB/ORD100 -o out"
-        limits: "One call does DLTF, CRTSAVF, SAVOBJ, the download and DLTF: the save file is MC's own in QTEMP, deleted even when a step fails."
+        limits: "One call does DLTF, CRTSAVF, SAVOBJ, the download and DLTF: the save file is MC's own in QTEMP, deleted even when a step fails. objects with eachObject: true: a save file per object (LIB_OBJ.savf, any library) in one call, as --download."
       - id: upload
         what: a file or an archive to an IFS folder
-        needs: [upload file, upload a file outside the project, deploy bundle, zip extract, unzip, untar, tar.gz, unpack an archive, copy to ifs, subir archivo, descomprimir]
+        needs: [upload file, upload a file outside the project, upload without editing the spec, deploy bundle, zip extract, unzip, untar, tar.gz, unpack an archive, copy to ifs, subir archivo, descomprimir]
         tool: upload_file
         args: [file, to, extract, confirm]
         spec: "uploadFolders: [/home/USER1/app] (where on the IBM i); uploadSources: [/path/on/pc] (folders outside the project files may come from)"
+        limits: "to must be in the spec's uploadFolders, and a file outside the project in its uploadSources: the folders the user agreed to, so there is no per-call folder (it would let a call allow itself any IFS folder). Ask the user, then add the line to build.yaml (or mc-base.yaml); it is read at each call, no restart. When it was only for this task, take it out again afterwards and say so (git diff shows it)."
       - id: restore-object
         what: restore a save file on the IBM i
         needs: [restore objects, rstobj, load save file, restaurar objetos]
@@ -278,9 +309,11 @@ areas:
     summary: the server, sign-ons and scripts
     entries:
       - id: status
-        what: version, user, libraries, connections and sign-ons
-        needs: [version, current library, library list, connections, sign ons, estado]
+        what: version, user, libraries, connections and sign-ons; the spec in use
+        needs: [version, current library, library list, library list of the job, which is the current library, connections, sign ons, which spec is active, active yaml, which build.yaml is used, spec in use, estado, que spec se usa]
         tool: status
+        see: [plan]
+        limits: "status's spec is what MC builds from: the spec file (--spec, else the project's), or the folder it scans or the TOBi project; plan shows what it builds."
       - id: open-project
         what: open or switch the repository
         needs: [open project, switch repository, no project]
@@ -305,6 +338,7 @@ areas:
         cli: "--setup-vscode --project . (or --install-skills --agent claude)"
       - id: promote
         what: promote or deploy into a production library
-        needs: [promote to production, deploy to production, change management, release to prod, pasar a produccion]
+        needs: [promote to production, deploy to production, change management, release to prod, promote to another library, rebuild into the production library, move objects to another library, pasar a produccion, promover a otra biblioteca]
         coverage: none
-        limits: "MC never writes into a protectedLibs library. In steps, outside those: download_object, upload_file and RSTOBJ (run_command); otherwise the shop's change management tool."
+        related: [other-library, restore-object]
+        limits: "No promote tool: MC never writes into a protectedLibs library. To rebuild the same targets into another library: plan, then build, with curlib (and libl) for that call (other-library). To move the objects as built: download_object, then upload_file and RSTOBJ (restore-object); otherwise the shop's change management tool."

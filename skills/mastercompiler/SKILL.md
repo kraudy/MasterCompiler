@@ -39,26 +39,29 @@ it answers with the tool, its arguments, an example and whether MC covers the ne
 | Build | RPGUnit tests on every build, results as JSON | `build`; spec `after hook of the test target: Cmd: RUCALLTST TSTPGM(*CURLIB/TESTPGM1)` |
 | Build | CL before or after a target or the build, with MONMSG-like ignore | `build` (globalHooks); spec `before / after / success / failure: - Cmd: DLTF FILE(*CURLIB/WORK)  ignore: [CPF2105]  timeout: 300` |
 | Build | keep MC's programs and tools off production libraries | CLI `--protected-libs PRODLIB (or MC_PROTECTED_LIBS)`; spec `protectedLibs: [PRODLIB]` |
+| Build | build or plan into another library, with another library list (curlib, libl) | `build` (curlib, libl); `plan`; `status`; CLI `--curlib TESTLIB --libl APPLIB`; spec `before: - Cmd: CHGCURLIB CURLIB(TESTLIB)` |
 | Build | refuse to replace objects this project did not build | `build` (noOverwrite); CLI `--no-overwrite` |
 | Build | build over SSH from a laptop or CI | CLI `--remote --project . (or --push /home/USER1/repo)` |
 | Build | delete this project's objects (a preview first) | `clean` (confirm, formerTargets) |
-| Build | what a session added, then delete only that | `inventory` (library, ifs, save, since); `clean`; `clean_remote` |
+| Build | what a session added, then delete only that | `inventory` (library, ifs, save, since, format, dest); `clean`; `clean_remote` |
+| Build | a library's objects or members, or a folder's files, into a csv / json / md file | `inventory` (library, ifs, lists, columns, format, dest); `sql` |
 | Build | check a cleanup, list an IFS folder | `inventory` (since, library, ifs, offset, limit); `clean_remote` |
 | Build | end a trial, delete MC's own files on the IBM i | `clean_remote` (since, keep, confirm); `inventory`; `clean`; CLI `--clean-remote --remote` |
 | Build | whole libraries side by side | `inventory` (library); `compare`; `sql`. Partly: No library-to-library diff in one call: inventory lists one library of the build system at a time, sql reads a read-only connection's OBJECT_STATISTICS, and compare checks one object on both systems. |
 | Sources and specs | generate a dependency-ordered spec from the sources | CLI `--scan . --generate-only -o build.yaml` |
 | Sources and specs | convert a TOBi / Bob project | CLI `--from-tobi .` |
-| Sources and specs | bring source members from the IBM i into the repository | `import_source` (objects, members, into, dest); CLI `--import LIB/SRCPF -o repo` |
+| Sources and specs | bring source members from the IBM i into the repository | `import_source` (objects, members, into, dest, flat); CLI `--import LIB/SRCPF -o repo` |
 | Sources and specs | where an object was compiled from | `find_source` (objects, connection) |
 | Sources and specs | edit source members on the IBM i in place | not in MC: Sources live in the repository; import_source brings members there. DDS and OPM targets compile from a member MC writes from the repository (build's replaceMembers). |
 | Db2 and objects | read-only Db2 query; the whole result as csv, json, md or inserts | `sql` (statement, format, dest, bom, maxRows, set, connection); CLI `--sql "VALUES 1"` |
 | Db2 and objects | which library holds an object, and authority to it | `find_object` (name, type) |
 | Db2 and objects | who exports a procedure (binder errors) | `find_export` (symbol, serviceProgram) |
+| Db2 and objects | what a program is bound to; who resolves each import | `find_export` (program, symbols). Partly: The catalog views MC reads have the bound modules and service programs and their exports, not a program's import list: give the imports in symbols (from the binder listing or the prototypes it calls) and each comes back with the bound service program that exports it. |
 | Db2 and objects | the same object here and on another system | `compare` (object, connection) |
 | Db2 and objects | an object's timestamps on a read-only server, for compare | `object_info` (object) |
 | Db2 and objects | a table's rows, typed, from a read-only server for copy_rows | `export_rows` (from) |
 | Files | an IFS file or a source member to this PC | `download_file` (path, member, toCcsid, dest); CLI `--fetch /home/USER1/file -o out/` |
-| Files | objects in a save file, to this PC | `download_object` (object, objects, type, dataCompression, dest); CLI `--download MYLIB/ORD100 -o out` |
+| Files | objects in a save file, to this PC | `download_object` (object, objects, eachObject, type, dataCompression, dest); CLI `--download MYLIB/ORD100 -o out` |
 | Files | a file or an archive to an IFS folder | `upload_file` (file, to, extract, confirm); spec `uploadFolders: [/home/USER1/app] (where on the IBM i); uploadSources: [/path/on/pc] (folders outside the project files may come from)` |
 | Files | restore a save file on the IBM i | `upload_file`; `run_command`. Partly: In steps: upload_file the .savf into an uploadFolders folder, then run_command CPYFRMSTMF into a save file and RSTOBJ (not into a protectedLibs library). |
 | Commands and programs | one CL command in MC's job, MONMSG-like ignoreErrors | `run_command` (command, ignoreErrors, confirm) |
@@ -70,13 +73,13 @@ it answers with the tool, its arguments, an example and whether MC covers the ne
 | Test data and other systems | real rows from another system into the development library | `copy_rows` (connection, from, where, set, to, confirm) |
 | Test data and other systems | rows as INSERT statements for a test's setUp | `sql` (format, set, table) |
 | 5250 screens | a green-screen session to run and check display programs | `screen_open` (confirm, record); `screen`; `screen_send`; `screen_close` |
-| Server and scripts | version, user, libraries, connections and sign-ons | `status` |
+| Server and scripts | version, user, libraries, connections and sign-ons; the spec in use | `status`; `plan` |
 | Server and scripts | open or switch the repository | `open_project` (path, sync) |
 | Server and scripts | scripts and pipelines over one connection, exit codes | CLI `--rpc --batch --script steps.ndjson (--tool NAME --args-json '{...}', --confirm, --fail-fast, --socket)` |
 | Server and scripts | fewer sign-ons; a limit on them | CLI `--single-connection --max-sign-ons 4` |
 | Server and scripts | explain and test the connection | CLI `--doctor` |
 | Server and scripts | set up a client (VS Code, Claude Code, Codex) and skills | CLI `--setup-vscode --project . (or --install-skills --agent claude)` |
-| Server and scripts | promote or deploy into a production library | not in MC: MC never writes into a protectedLibs library. In steps, outside those: download_object, upload_file and RSTOBJ (run_command); otherwise the shop's change management tool. |
+| Server and scripts | promote or deploy into a production library | not in MC: No promote tool: MC never writes into a protectedLibs library. To rebuild the same targets into another library: plan, then build, with curlib (and libl) for that call (other-library). To move the objects as built: download_object, then upload_file and RSTOBJ (restore-object); otherwise the shop's change management tool. |
 <!-- capabilities:end -->
 
 ## Where MC runs

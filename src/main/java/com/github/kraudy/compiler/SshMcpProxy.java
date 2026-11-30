@@ -10,6 +10,9 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -20,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -610,11 +614,11 @@ public class SshMcpProxy {
       }
       Use jarUse = runsFrom(ssh, jar);
       if (jarUse != Use.FREE) {
-        done.add("MC's jar stays: " + jarUse.why);
+        done.add("MC's jar " + jar + " (" + jarOrigin(ssh.where(), jar) + ") stays: " + jarUse.why);
       } else {
         ssh.exec("rm -f " + SshTarget.quote(jar));
         ssh.execQuiet("rmdir " + SshTarget.quote(remoteHome + "/mc/.mc") + " " + SshTarget.quote(remoteHome + "/mc"));  // only when empty
-        done.add("MC's jar deleted from the IBM i");
+        done.add("MC's jar " + jar + " (" + jarOrigin(ssh.where(), jar) + ") deleted from the IBM i");
       }
     } catch (Exception e) {
       done.add("did not finish: " + e.getMessage());
@@ -703,7 +707,7 @@ public class SshMcpProxy {
   private void forwardCall(String line) {
     /* on the calls thread, after an open_project sent before it: every call MC on the IBM i answers needs a project */
     if (project == null && !ScreenTools.TOOLS.contains(toolName(line))) {  // 5250 sessions run from this PC, project or not
-      sendToolError(line, McpServer.NO_PROJECT);
+      sendToolError(line, McpServer.noProject(toolName(line)));
       return;
     }
     line = routed(line);
@@ -1065,8 +1069,8 @@ public class SshMcpProxy {
         text = "Nothing was deleted. On " + host + " clean_remote would " + (since.isEmpty() ? ""
                 : "first delete what is new since inventory " + since + " (sinceClean below: clean since, by MC there), then ")
             + "stop MasterCompiler there and delete "
-            + (parser.getPush() != null ? "MC's jar " + jar + " (the --push folder " + remoteDir + " stays)"
-                : "the project copy " + remoteDir + " and MC's jar " + jar + " (kept while another MC server runs from it)")
+            + (parser.getPush() != null ? "MC's jar " + jar + " (" + jarOrigin(ssh.where(), jar) + "; the --push folder " + remoteDir + " stays)"
+                : "the project copy " + remoteDir + " and MC's jar " + jar + " (" + jarOrigin(ssh.where(), jar) + "; kept while another MC server runs from it)")
             + ". " + (since.isEmpty() ? "Library objects stay (clean deletes those; since: an inventory's name deletes "
                 + "what the session added, here too). " : "")
             + "The next tool that needs the IBM i uploads both again. Show this to the user; if they agree, call again "
@@ -1169,6 +1173,18 @@ public class SshMcpProxy {
     ArrayNode folder = remains.putArray("mcFolder");
     String left = ssh.execQuiet("ls -A " + SshTarget.quote(mc) + " 2>/dev/null");
     if (left != null) for (String name : left.split("\\R")) if (!name.trim().isEmpty()) folder.add(mc + "/" + name.trim());
+    ArrayNode jars = remains.putArray("jars");  // other versions' jars, each said whether this server uploaded it
+    try {
+      for (Map.Entry<String, long[]> f : ssh.listTree(mc + "/.mc").entrySet()) {
+        if (!JAR.matcher(f.getKey()).matches()) continue;
+        String path = mc + "/.mc/" + f.getKey();
+        jars.addObject().put("path", path).put("uploadedByThisServer", UPLOADED_JARS.contains(ssh.where() + " " + path))
+            .put("lastUsed", LOCAL_TIME.format(Instant.ofEpochSecond(f.getValue()[1])))
+            .put("note", jarOrigin(ssh.where(), path) + "; lastUsed: a start-up that takes a jar touches it");
+      }
+    } catch (Exception e) {
+      remains.put("jarsNote", "not listed: " + e.getMessage());
+    }
     ArrayNode running = remains.putArray("mcProcesses");
     String ps = ssh.execQuiet("ps -e -o pid=,args= | grep -F -e " + SshTarget.quote(mc + "/") + " | grep -v grep");
     if (ps != null) for (String line : ps.split("\\R")) if (line.contains("-jar")) running.add(line.trim());
@@ -1189,6 +1205,13 @@ public class SshMcpProxy {
     String text;
     boolean error = false;
     try {
+      ObjectDownload.Each request = tool.equals("download_object") ? ObjectDownload.each(args) : null;  // eachObject: one each
+      if (request != null) {
+        connected();  // MC there says which objects there are, then each comes down as its own save file
+        JsonNode found = mapper.readTree(ownText(ownResult(tool, (ObjectNode) args, 600)));
+        if (!found.has("objects")) throw new IllegalStateException("MC on the IBM i did not say which objects there are");
+        return ObjectDownload.each(ObjectDownload.parts(request, found), found.get("notFound"), project, part -> download(tool, part));
+      }
       /* wrong arguments or a refused dest: refused here, before the connection is waited for; outside: a preview */
       FileDownload.Destination to = FileDownload.destination(args, project);
       ObjectNode preview = to.preview();
@@ -1330,7 +1353,7 @@ public class SshMcpProxy {
         return null;
       }
       if (tool.equals("status")) syncPreview = syncPending ? syncPreview() : null;  // what the first sync would do
-      if (tool.equals("sql") && ResultFiles.wanted(request.path("params").path("arguments"))) {
+      if ((tool.equals("sql") || tool.equals("inventory")) && ResultFiles.wanted(request.path("params").path("arguments"))) {
         pendingResults.put(request.path("id").toString(), request.path("params").path("arguments"));  // the file is written here
         return line;
       }
@@ -1770,6 +1793,17 @@ public class SshMcpProxy {
   }
 
   /* The jar running here, uploaded once per version (named by its hash) and checked there by SHA-256 */
+  /* The jars this MC server uploaded, as user@host:port and path (a start-up touches a jar it finds, so its time does not tell) */
+  static final Set<String> UPLOADED_JARS = ConcurrentHashMap.newKeySet();
+  static final Instant STARTED = Instant.now();
+  private static final DateTimeFormatter LOCAL_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
+
+  /* Whether this server uploaded the jar on that IBM i (where: SshTarget.where), in words */
+  static String jarOrigin(String where, String jar) {
+    return UPLOADED_JARS.contains(where + " " + jar) ? "uploaded by this MC server" : "not uploaded by this MC server (there "
+        + "when it started at " + LOCAL_TIME.format(STARTED) + ", or put there by another one since)";
+  }
+
   static String ensureRemoteJar(SshTarget ssh, String home) throws Exception {
     File local = new File(VscodeSetup.jarPath());
     if (!local.isFile()) throw new IllegalStateException("Run MasterCompiler from its jar to use --ssh");
@@ -1793,6 +1827,7 @@ public class SshMcpProxy {
       logger.warn("First start of this MasterCompiler version: uploading it ({}) to {}", SshTarget.mb(local.length()), remote);
     }
     ssh.upload(local, remote);
+    UPLOADED_JARS.add(ssh.where() + " " + remote);
     String actual = remoteSha256(ssh, remote);
     if (actual != null && !actual.equals(hash)) {
       throw new IllegalStateException("The MasterCompiler jar arrived damaged on the IBM i (SHA-256 " + actual
@@ -1822,10 +1857,11 @@ public class SshMcpProxy {
 
   static final long STALE_PART_SECONDS = 3600;   // a .part this old is a cut upload; a running upload's is younger
   static final long UNUSED_JAR_SECONDS = 86400;  // a jar is touched when a start-up takes it (claim): one not taken for a day
+  static final Pattern JAR = Pattern.compile("MasterCompiler-[0-9a-f]+\\.jar");
   static final Map<Pattern, Prune> PRUNED = new LinkedHashMap<Pattern, Prune>();
   static {
     /* the age is checked again by find as it removes: a claim since the listing keeps the jar */
-    PRUNED.put(Pattern.compile("MasterCompiler-[0-9a-f]+\\.jar"), new Prune(
+    PRUNED.put(JAR, new Prune(
         (path, attrs, processes) -> age(attrs) > UNUSED_JAR_SECONDS && use(processes, path) == Use.FREE,
         "find %s -mtime +0 -exec rm -f {} \\;"));
     PRUNED.put(Pattern.compile(".+\\.part"), new Prune((path, attrs, processes) -> age(attrs) > STALE_PART_SECONDS, "rm -f %s"));
@@ -1924,6 +1960,7 @@ public class SshMcpProxy {
     String pids = SshTarget.quote(remoteHome + "/mc/.mc");
     StringBuilder command = new StringBuilder(startCommand(jar, "(umask 077 && mkdir -p " + pids + ") && echo $$ > "
         + SshTarget.quote(pidPath()) + " && exec ", " -Dmc.session=" + token + " -Dmc.opens=" + SshTarget.quote(opensPath())
+        + " -D" + McpServer.OWN_FOLDER + "=" + SshTarget.quote(remoteHome + "/mc")
         + (SignOnBudget.limited() ? " -D" + SignOnBudget.FROM_PC + "=true" : "")))
         .append(" --mcp --project ").append(SshTarget.quote(remoteDir));
     /* the same spec as on the PC: --spec names a file inside the uploaded copy */

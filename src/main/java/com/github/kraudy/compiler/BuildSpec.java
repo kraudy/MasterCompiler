@@ -14,6 +14,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /*  
  *  Commmands patterns to be extracted from the build spec (YAML file )
@@ -138,8 +140,7 @@ public class BuildSpec {
     int left = 0;
     for (List<CommandObject> hooks : Arrays.asList(before, after, success, failure)) {
       int had = hooks.size();
-      hooks.removeIf(hook -> !PLACES_THE_JOB.contains(hook.getSystemCommand() != null ? hook.getSystemCommand().name()
-          : ReadOnlyCommands.name(CommandStringParser.toPasteable(hook.getCommandStringWithoutSummary()))));
+      hooks.removeIf(hook -> !PLACES_THE_JOB.contains(commandName(hook)));
       left += had - hooks.size();
     }
     return left;
@@ -147,6 +148,68 @@ public class BuildSpec {
 
   private static final Set<String> PLACES_THE_JOB = new HashSet<>(Arrays.asList(
       "CHGLIBL", "CHGCURLIB", "ADDLIBLE", "RMVLIBLE", "CHGCURDIR", "CD", "CHDIR"));
+  private static final Set<String> CHANGES_LIBRARY_LIST = new HashSet<>(Arrays.asList("CHGLIBL", "CHGCURLIB", "ADDLIBLE", "RMVLIBLE"));
+
+  /* A hook's command name, a Cmd's too (QSYS/CHGLIBL is CHGLIBL) */
+  static String commandName(CommandObject hook) {
+    return hook.getSystemCommand() != null ? hook.getSystemCommand().name()
+        : ReadOnlyCommands.name(CommandStringParser.toPasteable(hook.getCommandStringWithoutSummary()));
+  }
+
+  private static final Pattern KEYWORD = Pattern.compile("(?s)([A-Za-z]\\w*)\\((.*)\\)");
+  /* where CURLIB is when it is given without its keyword: CHGCURLIB LIBA, CHGLIBL (A B) LIBA */
+  private static final Map<String, Integer> CURLIB_POSITION = new HashMap<>();
+  static {
+    CURLIB_POSITION.put("CHGCURLIB", 0);
+    CURLIB_POSITION.put("CHGLIBL", 1);
+  }
+
+  /* The CURLIB a CHGCURLIB or CHGLIBL sets (a Cmd's too, by keyword or position); null when it sets none or *SAME */
+  static String curlibSet(CommandObject hook) {
+    String name = commandName(hook);
+    Integer position = CURLIB_POSITION.get(name);
+    if (position == null) return null;
+    String value = null;
+    if (!hook.isRaw()) {
+      if (hook.containsKey(ParamCmd.CURLIB)) value = hook.get(ParamCmd.CURLIB);
+    } else {
+      List<String> words = words(hook.getCommandStringWithoutSummary());
+      int positional = 0;
+      for (String word : words.subList(Math.min(1, words.size()), words.size())) {
+        Matcher m = KEYWORD.matcher(word);
+        if (m.matches()) {
+          if (m.group(1).equalsIgnoreCase("CURLIB")) value = m.group(2);
+        } else if (positional++ == position) {
+          value = word;
+        }
+      }
+    }
+    return value == null || value.trim().isEmpty() || value.trim().equalsIgnoreCase("*SAME") ? null : value.trim();
+  }
+
+  /* A command's words, a parenthesized list one word: CHGLIBL LIBL(A B) LIBC -> CHGLIBL, LIBL(A B), LIBC */
+  private static List<String> words(String command) {
+    List<String> words = new ArrayList<>();
+    StringBuilder word = new StringBuilder();
+    int depth = 0;
+    for (char c : command.trim().toCharArray()) {
+      if (Character.isWhitespace(c) && depth == 0) {
+        if (word.length() > 0) words.add(word.toString());
+        word.setLength(0);
+        continue;
+      }
+      if (c == '(') depth++;
+      else if (c == ')' && depth > 0) depth--;
+      word.append(c);
+    }
+    if (word.length() > 0) words.add(word.toString());
+    return words;
+  }
+
+  /* CHGLIBL, CHGCURLIB, ADDLIBLE, RMVLIBLE, as a command of its own or a Cmd */
+  static boolean changesLibraryList(CommandObject hook) {
+    return CHANGES_LIBRARY_LIST.contains(commandName(hook));
+  }
 
   /* Message ids left out of every joblog MC reports (build report, run_command, joblog): another program's messages
      in MC's job, e.g. a host server exit program's on every request (CPF9898, CPF9897) */

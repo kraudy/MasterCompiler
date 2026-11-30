@@ -7,8 +7,12 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -329,6 +333,11 @@ final class SqlTools {
 
   /* The CHGLIBL that gives another job this job's current library and user library list (QTEMP left out) */
   static String libraryListCommand(Connection connection) throws SQLException {
+    return libraryListCommand(connection, false);
+  }
+
+  /* withQtemp: the CHGLIBL that gives this job back its own (a CHGLIBL without QTEMP takes it off the list) */
+  static String libraryListCommand(Connection connection, boolean withQtemp) throws SQLException {
     String curlib = "*CRTDFT";
     List<String> user = new ArrayList<String>();
     try (Statement stmt = connection.createStatement();
@@ -336,7 +345,7 @@ final class SqlTools {
              + "WHERE TYPE IN ('CURRENT', 'USER') ORDER BY ORDINAL_POSITION")) {
       while (rs.next()) {
         if ("CURRENT".equals(rs.getString(1).trim())) curlib = rs.getString(2);
-        else if (!"QTEMP".equals(rs.getString(2))) user.add(rs.getString(2));
+        else if (withQtemp || !"QTEMP".equals(rs.getString(2))) user.add(rs.getString(2));
       }
     }
     return "CHGLIBL LIBL(" + (user.isEmpty() ? "*NONE" : String.join(" ", user)) + ") CURLIB(" + curlib + ")";
@@ -552,6 +561,25 @@ final class SqlTools {
   }
 
   /* Libraries holding the object, the one the library list resolves to, and authority to use it */
+  private static final String LIBRARY = "*LIB";
+
+  /*
+   * find_object's OBJECT_STATISTICS calls, as {library, types}: a *LIB in QSYS, where libraries are (of every
+   * library it lists every library, whatever the name); the other types in every library
+   */
+  static List<String[]> searches(String types) {
+    List<String> others = new ArrayList<String>(Arrays.asList(types.trim().split("\\s+")));
+    List<String[]> searches = new ArrayList<String[]>();
+    if (others.remove(LIBRARY)) searches.add(new String[] { "QSYS", LIBRARY });
+    if (!others.isEmpty()) searches.add(new String[] { "*ALL", String.join(" ", others) });
+    return searches;
+  }
+
+  /* name is the object asked, or starts with prefix (a generic name's) */
+  private static boolean isNamed(String name, String object, String prefix) {
+    return prefix != null ? name.toUpperCase(Locale.ROOT).startsWith(prefix) : name.equalsIgnoreCase(object);
+  }
+
   ObjectNode findObject(Connection connection, String name, String type) throws SQLException {
     String object = name.trim().toUpperCase(Locale.ROOT);
     String types = type == null || type.trim().isEmpty() ? "*ALL" : type.trim().toUpperCase(Locale.ROOT);
@@ -562,30 +590,43 @@ final class SqlTools {
     ArrayNode found = result.putArray("libraries");
     String winner = null;
     int best = Integer.MAX_VALUE;
+    String prefix = object.endsWith("*") && !object.equals("*ALL") ? object.substring(0, object.length() - 1) : null;
     try (PreparedStatement stmt = connection.prepareStatement(
         "SELECT TRIM(OBJLIB), TRIM(OBJTYPE), COALESCE(TRIM(OBJATTRIBUTE), ''), COALESCE(TRIM(OBJTEXT), ''), " +
-        "COALESCE(TRIM(SQL_OBJECT_TYPE), '') FROM TABLE(QSYS2.OBJECT_STATISTICS('*ALL', ?, OBJECT_NAME => ?)) X")) {
-      stmt.setString(1, types);
-      stmt.setString(2, object);
+        "COALESCE(TRIM(SQL_OBJECT_TYPE), ''), TRIM(OBJNAME), COALESCE(TRIM(OBJLONGNAME), '') " +
+        "FROM TABLE(QSYS2.OBJECT_STATISTICS(?, ?, OBJECT_NAME => ?)) X")) {
       stmt.setQueryTimeout(TIMEOUT_SECONDS);
-      try (ResultSet rs = stmt.executeQuery()) {
-        while (rs.next()) {
-          ObjectNode entry = found.addObject();
-          String lib = rs.getString(1);
-          entry.put("library", lib);
-          entry.put("type", rs.getString(2));
-          if (!rs.getString(3).isEmpty()) entry.put("attribute", rs.getString(3));
-          if (!rs.getString(5).isEmpty()) entry.put("sqlType", rs.getString(5));
-          if (!rs.getString(4).isEmpty()) entry.put("text", rs.getString(4));
-          int position = libl.indexOf(lib);
-          if (position >= 0) {
-            entry.put("libraryListPosition", position + 1);
-            if (position < best) {
-              best = position;
-              winner = lib + "/" + object + " " + rs.getString(2);
+      for (String[] where : searches(types)) {
+        stmt.setString(1, where[0]);
+        stmt.setString(2, where[1]);
+        stmt.setString(3, object);
+        try (ResultSet rs = stmt.executeQuery()) {
+          while (rs.next()) {
+            String named = rs.getString(6);
+            String sqlName = rs.getString(7);
+            /* its own name, system or SQL (CUSTO00001, CUSTOMER_ORDERS): OBJECT_STATISTICS of every library lists every *LIB */
+            if (!object.equals("*ALL") && !isNamed(named, object, prefix) && !isNamed(sqlName, object, prefix)) continue;
+            ObjectNode entry = found.addObject();
+            String lib = rs.getString(1);
+            String objectType = rs.getString(2);
+            entry.put("library", lib);
+            entry.put("name", named);
+            if (!sqlName.isEmpty() && !sqlName.equals(named)) entry.put("sqlName", sqlName);
+            entry.put("type", objectType);
+            if (!rs.getString(3).isEmpty()) entry.put("attribute", rs.getString(3));
+            if (!rs.getString(5).isEmpty()) entry.put("sqlType", rs.getString(5));
+            if (!rs.getString(4).isEmpty()) entry.put("text", rs.getString(4));
+            /* a library is on the library list itself; another object through its library */
+            int position = libl.indexOf(objectType.equals(LIBRARY) ? named : lib);
+            if (position >= 0) {
+              entry.put("libraryListPosition", position + 1);
+              if (position < best) {
+                best = position;
+                winner = lib + "/" + named + " " + objectType;
+              }
             }
+            entry.put("authorized", authorized(connection, lib, named, objectType));
           }
-          entry.put("authorized", authorized(connection, lib, object, rs.getString(2)));
         }
       }
     }
@@ -610,7 +651,7 @@ final class SqlTools {
       try (PreparedStatement stmt = connection.prepareStatement(
           "SELECT TRIM(PROGRAM_LIBRARY), TRIM(PROGRAM_NAME), TRIM(SYMBOL_NAME), TRIM(SYMBOL_USAGE) " +
           "FROM QSYS2.PROGRAM_EXPORT_IMPORT_INFO WHERE PROGRAM_LIBRARY IN (" + in + ") AND OBJECT_TYPE = '*SRVPGM' " +
-          "AND UPPER(SYMBOL_NAME) = UPPER(?) AND SYMBOL_USAGE IN ('*PROCEXP', '*DATAEXP')")) {
+          "AND UPPER(SYMBOL_NAME) = UPPER(?) AND SYMBOL_USAGE IN " + EXPORTS)) {
         stmt.setString(1, symbol.trim());
         stmt.setQueryTimeout(TIMEOUT_SECONDS);
         try (ResultSet rs = stmt.executeQuery()) {
@@ -618,7 +659,7 @@ final class SqlTools {
             ObjectNode e = exporters.addObject();
             e.put("serviceProgram", rs.getString(1) + "/" + rs.getString(2));
             e.put("symbol", rs.getString(3));
-            e.put("kind", "*DATAEXP".equals(rs.getString(4)) ? "data" : "procedure");
+            e.put("kind", "*PROCEXP".equals(rs.getString(4)) ? "procedure" : "data");
             int position = libl.indexOf(rs.getString(1));
             if (position >= 0) e.put("libraryListPosition", position + 1);
             srvpgms.add(rs.getString(2));
@@ -658,6 +699,156 @@ final class SqlTools {
     return result;
   }
 
+  /* PROGRAM_EXPORT_IMPORT_INFO's export kinds: the IBM i says *DTAEXP for data (*DATAEXP kept for others) */
+  static final String EXPORTS = "('*PROCEXP', '*DTAEXP', '*DATAEXP')";
+  static final int MAX_EXPORTS_LISTED = 200;  // per bound service program in an answer
+
+  /*
+   * What a program or service program is bound to (LIB/NAME, or NAME on the library list): its modules and service
+   * programs, and for each symbol (its imports, as the binder listing or the source's prototypes name them) the bound
+   * service programs that export it. The catalog views read here list exports, not a program's imports: those come
+   * in symbols. A *PGM and a *SRVPGM of one name are told apart by the type after it.
+   */
+  ObjectNode bindings(Connection connection, String program, List<String> symbols) throws SQLException {
+    Matcher typed = PROGRAM_TYPE.matcher(program.trim().toUpperCase(Locale.ROOT));
+    if (!typed.matches()) {
+      throw new IllegalArgumentException("'program' is NAME or LIB/NAME, with *PGM or *SRVPGM after it when both exist: " + program.trim());
+    }
+    String name = typed.group(1).replace('.', '/');
+    String type = typed.group(2) != null ? "*" + typed.group(2) : null;
+    String lib;
+    if (name.contains("/")) {
+      lib = name.substring(0, name.indexOf('/'));
+      name = name.substring(name.indexOf('/') + 1);
+    } else {
+      String resolved = findObject(connection, name, type != null ? type : "*PGM *SRVPGM").path("resolvesTo").asText("");
+      if (!resolved.contains("/")) throw new IllegalArgumentException("Program " + name + " is not on the library list");
+      lib = resolved.substring(0, resolved.indexOf('/'));
+    }
+    List<String> types = programTypes(connection, lib, name);
+    if (type == null && types.size() > 1) {
+      throw new IllegalArgumentException(lib + "/" + name + " is both a *PGM and a *SRVPGM: give program as \"" + lib + "/" + name
+          + " *PGM\" or \"" + lib + "/" + name + " *SRVPGM\"");
+    }
+    if (type == null) type = types.isEmpty() ? null : types.get(0);
+    if (type == null || !types.contains(type)) {
+      throw new IllegalArgumentException("No " + (type != null ? type : "program or service program") + " " + lib + "/" + name + " that this user can see");
+    }
+    ObjectNode result = mapper.createObjectNode();
+    result.put("program", lib + "/" + name + " " + type);
+    ArrayNode modules = result.putArray("modules");
+    try (PreparedStatement stmt = connection.prepareStatement("SELECT TRIM(BOUND_MODULE_LIBRARY), TRIM(BOUND_MODULE), "
+        + "COALESCE(TRIM(MODULE_ATTRIBUTE), '') FROM QSYS2.BOUND_MODULE_INFO WHERE PROGRAM_LIBRARY = ? AND PROGRAM_NAME = ? "
+        + "AND OBJECT_TYPE = ?")) {
+      stmt.setString(1, lib);
+      stmt.setString(2, name);
+      stmt.setString(3, type);
+      stmt.setQueryTimeout(TIMEOUT_SECONDS);
+      try (ResultSet rs = stmt.executeQuery()) {
+        while (rs.next()) modules.add(rs.getString(1) + "/" + rs.getString(2) + (rs.getString(3).isEmpty() ? "" : " " + rs.getString(3)));
+      }
+    }
+    ArrayNode bound = result.putArray("servicePrograms");
+    List<String[]> srvpgms = new ArrayList<String[]>();
+    try (PreparedStatement stmt = connection.prepareStatement("SELECT TRIM(BOUND_SERVICE_PROGRAM_LIBRARY), "
+        + "TRIM(BOUND_SERVICE_PROGRAM), COALESCE(TRIM(BOUND_SERVICE_PROGRAM_ACTIVATION), '') FROM QSYS2.BOUND_SRVPGM_INFO "
+        + "WHERE PROGRAM_LIBRARY = ? AND PROGRAM_NAME = ? AND OBJECT_TYPE = ?")) {
+      stmt.setString(1, lib);
+      stmt.setString(2, name);
+      stmt.setString(3, type);
+      stmt.setQueryTimeout(TIMEOUT_SECONDS);
+      try (ResultSet rs = stmt.executeQuery()) {
+        while (rs.next()) {
+          srvpgms.add(new String[] { rs.getString(1), rs.getString(2) });
+          bound.addObject().put("serviceProgram", rs.getString(1) + "/" + rs.getString(2)).put("activation", rs.getString(3));
+        }
+      }
+    }
+    /* Bound with *LIBL: the one the library list finds (MC's job's, as the program's job may have another) */
+    for (int i = 0; i < srvpgms.size(); i++) {
+      String[] s = srvpgms.get(i);
+      if (!s[0].startsWith("*")) continue;
+      ObjectNode entry = (ObjectNode) bound.get(i);
+      String resolved = findObject(connection, s[1], "*SRVPGM").path("resolvesTo").asText("");
+      entry.put("boundAs", s[0] + "/" + s[1]);
+      if (resolved.contains("/")) {
+        s[0] = resolved.substring(0, resolved.indexOf('/'));
+        entry.put("serviceProgram", s[0] + "/" + s[1]).put("resolvedOn", "MC's library list");
+      } else {
+        entry.put("serviceProgram", "not on MC's library list");
+        s[0] = null;
+      }
+    }
+    if (modules.size() == 0 && srvpgms.isEmpty()) {
+      result.put("note", "No bound modules or service programs: not an ILE program or service program, or not one this user can read");
+      return result;
+    }
+    /* Each bound service program's exports: listed for those outside QSYS (the system's have thousands), matched to symbols */
+    Map<String, ArrayNode> resolvedBy = new LinkedHashMap<String, ArrayNode>();  // by the name in upper case
+    Map<String, String> given = new LinkedHashMap<String, String>();  // that name as given
+    for (String symbol : symbols) {
+      String key = symbol.trim().toUpperCase(Locale.ROOT);
+      if (key.isEmpty() || resolvedBy.containsKey(key)) continue;
+      resolvedBy.put(key, mapper.createArrayNode());
+      given.put(key, symbol.trim());
+    }
+    for (int i = 0; i < srvpgms.size(); i++) {
+      String[] s = srvpgms.get(i);
+      if (s[0] == null) continue;  // *LIBL, not found: its exports are not known
+      boolean system = s[0].equals("QSYS");
+      if (system && resolvedBy.isEmpty()) continue;
+      ObjectNode entry = (ObjectNode) bound.get(i);
+      ArrayNode exports = system ? null : entry.putArray("exports");
+      int count = 0;
+      try (PreparedStatement stmt = connection.prepareStatement("SELECT TRIM(SYMBOL_NAME) FROM QSYS2.PROGRAM_EXPORT_IMPORT_INFO "
+          + "WHERE PROGRAM_LIBRARY = ? AND PROGRAM_NAME = ? AND OBJECT_TYPE = '*SRVPGM' AND SYMBOL_USAGE IN " + EXPORTS)) {
+        stmt.setString(1, s[0]);
+        stmt.setString(2, s[1]);
+        stmt.setQueryTimeout(TIMEOUT_SECONDS);
+        try (ResultSet rs = stmt.executeQuery()) {
+          while (rs.next()) {
+            String symbol = rs.getString(1);
+            count++;
+            if (exports != null && exports.size() < MAX_EXPORTS_LISTED) exports.add(symbol);
+            ArrayNode by = resolvedBy.get(symbol.toUpperCase(Locale.ROOT));
+            if (by != null) by.add(s[0] + "/" + s[1]);
+          }
+        }
+      }
+      if (exports != null && count > exports.size()) entry.put("exportsNotListed", count - exports.size());
+    }
+    if (!resolvedBy.isEmpty()) {
+      ObjectNode symbolsNode = result.putObject("symbols");
+      for (Map.Entry<String, ArrayNode> e : resolvedBy.entrySet()) {
+        if (e.getValue().size() > 0) symbolsNode.set(given.get(e.getKey()), e.getValue());
+        else symbolsNode.put(given.get(e.getKey()), "no bound service program exports it: a bound module's own procedure, or (a binder "
+            + "error) its module or service program is missing from the bind (find_export with symbol looks on the library list)");
+      }
+    } else {
+      result.put("note", "The catalog views read here list exports, not a program's imports: give them in symbols (from "
+          + "the binder listing, a CPD5D02, or the prototypes the source calls) to see which bound service program resolves each");
+    }
+    return result;
+  }
+
+  /* find_export's program: NAME or LIB/NAME, and *PGM or *SRVPGM after it */
+  private static final Pattern PROGRAM_TYPE = Pattern.compile("([A-Z0-9_#@$]{1,10}(?:[/.][A-Z0-9_#@$]{1,10})?)(?:\\s+\\*?(PGM|SRVPGM))?");
+
+  /* The program types (*PGM, *SRVPGM) an object of that name has in the library */
+  private static List<String> programTypes(Connection connection, String lib, String name) throws SQLException {
+    List<String> types = new ArrayList<String>();
+    try (PreparedStatement stmt = connection.prepareStatement("SELECT TRIM(OBJTYPE) FROM "
+        + "TABLE(QSYS2.OBJECT_STATISTICS(?, '*PGM *SRVPGM', OBJECT_NAME => ?)) X ORDER BY OBJTYPE")) {
+      stmt.setString(1, lib);
+      stmt.setString(2, name);
+      stmt.setQueryTimeout(TIMEOUT_SECONDS);
+      try (ResultSet rs = stmt.executeQuery()) {
+        while (rs.next()) types.add(rs.getString(1));
+      }
+    }
+    return types;
+  }
+
   /* What one service program exports (LIB/NAME, or NAME resolved on the library list) */
   ObjectNode exportsOf(Connection connection, String serviceProgram) throws SQLException {
     String name = serviceProgram.trim().toUpperCase(Locale.ROOT).replace('.', '/');
@@ -676,11 +867,11 @@ final class SqlTools {
     ArrayNode data = result.putArray("data");
     try (PreparedStatement stmt = connection.prepareStatement(
         "SELECT TRIM(SYMBOL_NAME), TRIM(SYMBOL_USAGE) FROM QSYS2.PROGRAM_EXPORT_IMPORT_INFO " +
-        "WHERE PROGRAM_LIBRARY = ? AND PROGRAM_NAME = ? AND OBJECT_TYPE = '*SRVPGM' AND SYMBOL_USAGE IN ('*PROCEXP', '*DATAEXP')")) {
+        "WHERE PROGRAM_LIBRARY = ? AND PROGRAM_NAME = ? AND OBJECT_TYPE = '*SRVPGM' AND SYMBOL_USAGE IN " + EXPORTS)) {
       stmt.setString(1, lib);
       stmt.setString(2, name);
       try (ResultSet rs = stmt.executeQuery()) {
-        while (rs.next()) ("*DATAEXP".equals(rs.getString(2)) ? data : procedures).add(rs.getString(1));
+        while (rs.next()) ("*PROCEXP".equals(rs.getString(2)) ? procedures : data).add(rs.getString(1));
       }
     }
     return result;

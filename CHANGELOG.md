@@ -3,6 +3,60 @@
 What changed in each release, for people updating MasterCompiler (MC) and for agents reading the setup guide.
 Download any release from https://github.com/kraudy/MasterCompiler/releases.
 
+## v0.3.54
+
+- `capabilities` takes `needs`, a list (each item of a wishlist or of feedback), and answers each in short in one
+  call (what MC has for it, how, coverage; `need` given as a list does the same). Its own description now says to
+  check every item there before proposing a feature or writing a wishlist: an item MC already has is not a wish.
+- Inventories never list MC's own folders on the IBM i (`<home>/mc` with its jar and the project copies, and the
+  project's `.mc`): they come and go with MC, so an inventory taken right after `open_project` is a true "before",
+  and `stillNewSince` after `clean_remote` no longer lists MC's own copy. The answer names what it left out
+  (`ifs.notListed`).
+- `clean_remote` says for each jar whether this MC server uploaded it (a start-up touches a jar it finds, so its time
+  does not tell): in its preview, in `done`, and in `remains.jars` with each other version's jar and when a start-up
+  last took it.
+- `inventory` `limit: 0` returns the counts only. `format` (`csv`, `json`, `md`) with `file` or `dest` writes every
+  entry to a file on the PC (a row per object, member, file or folder, its list first, and the columns those entries
+  have), as `sql` does, with the same `dest` checks, `confirm` and `bom`. `lists` keeps only some lists in the answer
+  and the file, e.g. `lists: ["objects"]` with `format: "csv"` for a library's objects (`save` still keeps everything);
+  with one list the file has no `list` column. `columns` picks the file's columns and their order. Without a project,
+  `inventory` says why it needs one (a saved inventory lives in the project's `.mc/inventory`; one taken right after
+  `open_project` is a true "before").
+- `download_object` with `objects` and `eachObject: true` saves each object into its own save file in one call, as
+  the CLI's `--download` does; the objects may be of several libraries, and a generic name or `*ALL` is each object
+  it matches. Each object's own type is looked up first (OBJECT_STATISTICS), so the file is `LIB_OBJ.savf`, or
+  `LIB_OBJ.TYPE.savf` when that name is there with several of the types asked, and `notFound` lists what is not
+  there. A `dest` outside the project shows every file first and saves nothing until `confirm: true`.
+- `build` and `plan` take `curlib` and `libl` for that call: the targets the spec names without a library go into
+  `curlib`. They run after the spec's own library list hooks (CHGLIBL, CHGCURLIB, ADDLIBLE, RMVLIBLE, a `Cmd:` one
+  too), so they win, and the job's library list comes back after the call (when that fails, the answer says so in
+  `libraryListNotRestored` and the next call starts a new build job).
+- A spec's `Cmd: CHGCURLIB CURLIB(LIB)` (or `CHGLIBL ... CURLIB(LIB)`) now counts when MC names the library of the
+  modules and service programs the build creates for binding: it was read only from the hooks written as commands.
+- `import_source` with `dest` takes `flat: true`: the files go into `dest` by name alone, without the
+  `<LIB>/<SRCPF>/` folders (a second file of the same name is not copied, and is said).
+- `find_export` with `program` says what a program or service program is bound to (modules, service programs and
+  what each exports, the system's left out), and with `symbols` (its imports, from the binder listing or the
+  prototypes it calls) which bound service program resolves each (one bound with `*LIBL` is looked up on MC's
+  library list; `LIB/NAME *SRVPGM` tells a service program from a program of the same name). The catalog views MC
+  reads list exports, not a program's imports, so they come in `symbols`. Data exports are found again: the IBM i calls them `*DTAEXP`, which `find_export`
+  missed.
+- Fixed (since v0.3.52): `find_object` with type `*LIB` listed every library on the system (OBJECT_STATISTICS of
+  every library ignores the name for `*LIB`), each as library QSYS without its name, and checked the authority of
+  each. Libraries are now looked up in QSYS by name, every entry carries its `name` (and `sqlName` when its SQL
+  name differs: `LIBLIST`, `LIBRARY_LIST_INFO`), and a library's `libraryListPosition` is its own place on the
+  library list.
+- `upload_file`'s refusal for a folder the spec does not list says the spec is read at each call, and to take a folder
+  added only for one task out again afterwards; the catalog says why there is no per-call folder.
+- `capabilities`: "which spec / yaml is active" finds `status` (its `spec`); "build into another library / change the
+  current library" finds `curlib` and `libl`; "objects of a library as csv" finds `inventory` with `lists`; new entry
+  for a program's bindings. An entry MC does not do brings what MC has instead right after it (`related` in the
+  catalog): "promote to production / to another library" brings `plan` and `build` with `curlib` and `libl`, and
+  restoring a save file. Words most entries share (library, object, file) weigh less when ranking, and a need asked
+  as one of an entry's needs is ranked first, so "build into another library" no longer comes up for any need that
+  names a library. The inventory entries say to open the project first: the snapshot right after `open_project` is
+  the true "before".
+
 ## v0.3.53
 
 - `inventory` lists an IFS folder's folders too, and members' change times. `library: "*NONE"` lists only the `ifs`

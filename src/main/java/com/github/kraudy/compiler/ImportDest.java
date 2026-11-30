@@ -5,6 +5,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -13,7 +16,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /*
  * import_source with dest: the reference copies it wrote under .mc/sources/ go to a folder on this PC too, by the same
- * paths (<LIB>/<SRCPF>/...). Checked before anything is imported: outside the project only with confirm: true (else a
+ * paths (<LIB>/<SRCPF>/...), or with flat: true by file name alone (a second file of that name is not copied). Checked before anything is imported: outside the project only with confirm: true (else a
  * preview), never into a .git or a key folder. A file already in dest stays unless refresh: true. Done where the files
  * end up: MC on the PC, or the SSH proxy once they came down; MC on the IBM i leaves dest alone.
  */
@@ -63,6 +66,8 @@ final class ImportDest {
           + "symbolic link changed): nothing was copied there (the import itself is under .mc/sources/)");
     }
     boolean refresh = args.path("refresh").asBoolean(false);
+    boolean flat = args.path("flat").asBoolean(false);
+    Map<String, String> names = new HashMap<String, String>();  // flat: a name in dest -> the file that took it
     report.put("dest", folder.toString());
     ArrayNode copied = report.putArray("copiedToDest");
     ArrayNode kept = report.putArray("keptInDest");
@@ -71,6 +76,15 @@ final class ImportDest {
       String path = written.asText();
       if (!path.startsWith(SOURCES)) continue;  // .mc/.gitignore
       String relative = path.substring(SOURCES.length());
+      if (flat) {
+        String name = relative.substring(relative.lastIndexOf('/') + 1);
+        String first = names.putIfAbsent(name.toLowerCase(Locale.ROOT), relative);  // one name on a case-blind PC too
+        if (first != null) {
+          notCopied.add(relative + ": flat, and " + first + " has the same name");
+          continue;
+        }
+        relative = name;
+      }
       Path target = folder.resolve(relative).normalize();
       if (!target.startsWith(folder)) continue;
       if (Files.isDirectory(target)) {  // a folder, or a link to one: never taken for where the file goes

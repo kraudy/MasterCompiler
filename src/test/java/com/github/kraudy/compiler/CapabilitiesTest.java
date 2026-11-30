@@ -1,6 +1,7 @@
 package com.github.kraudy.compiler;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -169,12 +170,73 @@ class CapabilitiesTest {
     needs.put("end the trial and remove MC from the IBM i", "clean-remote");
     needs.put("csv without bom for a script", "sql");
     needs.put("write the query result to a folder outside the repo", "sql");
+    needs.put("one savf per object in one call", "download-object");
+    needs.put("which spec yaml is active", "status");
+    needs.put("list a program's imports and who resolves each", "program-bindings");
+    needs.put("inventory to csv", "session-clean");
+    needs.put("build the same targets into another library", "other-library");
+    needs.put("change the current library", "other-library");
+    needs.put("objects of a library as csv", "library-to-file");
+    needs.put("rebuild into the production library", "other-library");
+    needs.put("promote to another library", "promote");
+    needs.put("upload without editing the spec", "upload");
+    needs.put("inventory before opening the project", "session-clean");
+    needs.put("library list of a job", "status");
+    needs.put("what is in the current library", "session-clean");
     List<String> missed = new ArrayList<String>();
     for (Map.Entry<String, String> need : needs.entrySet()) {
       List<String> found = ids(ask(SERVER, need.getKey()));
       if (!found.contains(need.getValue())) missed.add(need.getKey() + " -> " + found + ", not " + need.getValue());
     }
     assertTrue(missed.isEmpty(), String.join("\n", missed));
+  }
+
+  /* A wishlist in one call: each item with what MC has for it, in short; a need left out of matches is said */
+  @Test
+  void aWholeWishlistIsCheckedAtOnce() throws Exception {
+    ObjectNode params = mapper.createObjectNode().put("name", "capabilities");
+    params.putObject("arguments").putArray("needs").add("one savf per object").add("which spec is active").add("teleport to mars");
+    JsonNode result = SERVER.localResult("tools/call", params);
+    JsonNode answer = mapper.readTree(result.path("content").get(0).path("text").asText());
+    JsonNode checked = answer.path("checked");
+    assertEquals(3, checked.size(), answer.toString());
+    assertEquals("download-object", checked.get(0).path("matches").get(0).path("id").asText());
+    assertTrue(checked.get(0).path("matches").get(0).path("how").asText().contains("eachObject"));
+    assertFalse(checked.get(0).path("matches").get(0).has("example"), "short: one need at a time has the example");
+    assertTrue(checked.get(0).path("matches").get(0).path("limits").asText().contains("eachObject"), "limits even when full");
+    assertEquals("status", checked.get(1).path("matches").get(0).path("id").asText());
+    assertEquals(0, checked.get(2).path("matches").size());
+    assertTrue(answer.path("next").asText().startsWith("2 of 3"), answer.toString());
+    params.putObject("arguments").putArray("need").add("one savf per object");
+    JsonNode asArray = mapper.readTree(SERVER.localResult("tools/call", params).path("content").get(0).path("text").asText());
+    assertEquals(1, asArray.path("checked").size(), "need given as a list is the same");
+    String description = byName().get("capabilities").path("description").asText();
+    assertTrue(description.contains("writing a wishlist") && description.contains("needs"), description);
+  }
+
+  /* Building into another library is not every need that names a library */
+  @Test
+  void anotherLibraryOnlyForBuilds() throws Exception {
+    for (String need : new String[] { "library list of a job", "read production library", "copy rows to a test library",
+        "compare two libraries", "objects of a library as csv" }) {
+      for (JsonNode m : ask(SERVER, need).path("matches")) assertNotEquals("other-library", m.path("id").asText(), need);
+    }
+    assertEquals("other-library", ask(SERVER, "set the library list for the build").path("matches").get(0).path("id").asText());
+  }
+
+  /* An entry MC does not do brings what MC has instead (related), in the list answer too */
+  @Test
+  void aNoneBringsWhatMcHasInstead() throws Exception {
+    JsonNode promote = ask(SERVER, "promote to production");
+    List<String> ids = new ArrayList<String>();
+    for (JsonNode m : promote.path("matches")) ids.add(m.path("id").asText());
+    assertEquals("promote", ids.get(0), promote.toString());
+    assertTrue(ids.indexOf("other-library") == 1 && ids.contains("restore-object"), "right after it: " + ids);
+    ObjectNode params = mapper.createObjectNode().put("name", "capabilities");
+    params.putObject("arguments").putArray("needs").add("promote to production");
+    JsonNode checked = mapper.readTree(SERVER.localResult("tools/call", params).path("content").get(0).path("text").asText());
+    assertEquals("other-library", checked.path("checked").get(0).path("matches").get(1).path("id").asText(), checked.toString());
+    assertTrue(checked.path("checked").get(0).path("matches").get(1).path("how").asText().contains("curlib"));
   }
 
   /* Partly, not at all, nothing known: said so, never the nearest tool as if it did it */
@@ -224,7 +286,7 @@ class CapabilitiesTest {
     assertTrue(instructions.substring(0, 512).contains("call capabilities"), instructions.substring(0, 512));
     assertTrue(instructions.substring(0, 512).contains("proposing a new MC feature"), "a wishlist is checked too");
     assertFalse(ask(OVER_SSH, "remove MC from the IBM i").path("matches").get(0).has("availableHere"), "over SSH it is there");
-    assertTrue(instructions.contains("download_object (object, objects, type, dataCompression, dest)"));
+    assertTrue(instructions.contains("download_object (object, objects, eachObject, type, dataCompression, dest)"));
     String readOnly = READ_ONLY.localResult("initialize", mapper.createObjectNode()).path("instructions").asText();
     for (String elsewhere : new String[] { "download_object", "build", "plan", "cancel", "run_command", "--", "connection)" }) {
       assertFalse(readOnly.contains(elsewhere), "a read-only server offers only what it has: " + elsewhere + "\n" + readOnly);
