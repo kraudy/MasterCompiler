@@ -17,6 +17,10 @@ download the jar and demo files at that same tag.
 
 # Master Compiler
 
+[![58-second demo: an agent builds, changes and proves a program on a real IBM i](./images/demo-60s.gif)](./images/demo-60s.mp4)
+
+An agent compiling on a real IBM i: build, three logic changes each proven on the 5250 screen, then cleanup. The clip is 58 seconds; click it for the sharper video.
+
 MasterCompiler is not **Tool X, but for IBM i**. It is an actual IBM I specific compilation tool built from first principles based on how the system handles object compilation. It is a completely different approach to answer the compilation sphinx.
 
 YAML-based, sensible, open-source, modern, clean, and elegant approach to automate and streamline object compilation.
