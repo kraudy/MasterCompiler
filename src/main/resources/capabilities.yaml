@@ -36,6 +36,16 @@ areas:
         tool: impact
         args: [object, deployedOnly]
         example: {object: "ART300.MODULE"}
+      - id: deployed-only
+        what: rebuild only the dependents already in the library
+        needs: [only deployed dependents, skip dependents never built, dependents not in the library, build what is deployed, solo dependientes desplegados]
+        tool: build
+        args: [files, since, deployedOnly]
+        requires: [deployedOnly]
+        see: [plan, impact]
+        example: {since: "HEAD", deployedOnly: true}
+        cli: "--project . --since HEAD --deployed-only"
+        limits: "With files or since (CLI: --since or --diff), not targets. The changed targets always build; a dependent whose object is not in its library is left out (status skipped, listed in leftOut), a binding directory included; one in the library is recreated. SQL objects, whose presence cannot be told, stay in. When the library cannot be checked everything builds and the report's deployedOnly says so."
       - id: follow-build
         what: follow a long build; what the job does; stop it
         needs: [long build, build still running, progress, stuck job, msgw, lock wait, stop the build, cancel build, compilacion colgada]

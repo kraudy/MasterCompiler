@@ -11,6 +11,7 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -102,6 +103,10 @@ public class McpServer {
   static final Set<String> DESTRUCTIVE = new HashSet<String>(java.util.Arrays.asList("build", "clean", "clean_remote",
       "call_program", "copy_rows", "upload_file", "cancel", "run_command", "debug_program", "screen_open", "screen_send",
       "download_file", "download_object", "sql", "import_source", "inventory"));
+  /* The tools whose schema has confirm: --confirm fills a missing one only there (a test keeps this the schemas') */
+  static final Set<String> CONFIRMED = new HashSet<String>(Arrays.asList("clean", "clean_remote", "inventory",
+      "import_source", "sql", "copy_rows", "call_program", "debug_program", "upload_file", "download_file",
+      "download_object", "run_command", "screen_open", "cancel"));
   /* A tool whose file goes on this PC: its dest checked before it runs (an error, or a preview when outside the project) */
   static final Map<String, BiFunction<JsonNode, File, ObjectNode>> BEFORE_ON_PC = new LinkedHashMap<String, BiFunction<JsonNode, File, ObjectNode>>();
   static {
@@ -390,7 +395,8 @@ public class McpServer {
 
     tools.add(tool("build",
         "Compile targets on the IBM i. With 'files' or 'since' only the targets whose sources " +
-        "(or /copy members) changed are built, plus everything that depends on them; with 'targets' exactly those " +
+        "(or /copy members) changed are built, plus everything that depends on them (deployedOnly: only the dependents " +
+        "whose object is in the library); with 'targets' exactly those " +
         "(e.g. the targets and dependents impact listed); with none of them, every target is built. Returns the build report: per target status, command, compile errors " +
         "(file, line, column, id, severity, message) and joblog; hook messages apart (hookJoblog), failedAt " +
         "(compile, hook, tests, timeout, cancelled, protectedLibs), tests: each RUCALLTST hook's RPGUnit result as JSON " +
@@ -403,7 +409,8 @@ public class McpServer {
         buildSchema()));
     tools.add(tool("plan",
         "Dry run of build: which targets would compile, in order, and with which commands. " +
-        "Nothing is compiled. Same 'files' / 'since' / 'targets' selection as build.",
+        "Nothing is compiled. Same 'files' / 'since' / 'targets' selection as build, deployedOnly included (leftOut lists " +
+        "what it leaves out).",
         selectionSchema()));
 
     ObjectNode impact = mapper.createObjectNode();
@@ -421,6 +428,7 @@ public class McpServer {
         "on it, directly or transitively, in build order. Reads the sources, then checks the library: sourceOnly lists "
         + "the targets whose object is not there (never built, or deleted), presenceUnknown the SQL objects it cannot "
         + "tell. bindingDirectories: the binding directories that list it, apart from dependents (the change does not need them rebuilt; a build by files or since still recreates them). "
+        + "build and plan by files or since take deployedOnly too: the same dependents, plus the binding directories in the library. "
         + "Compiles nothing.",
         impact));
 
@@ -1108,6 +1116,10 @@ public class McpServer {
     targets.put("description", "Build exactly these targets, in build order, and nothing else (no dependents): NAME, "
         + "NAME.TYPE (BASE36.SRVPGM; NAME.FILE: any file of that name, DSPF, PF, LF...) or the target keys impact returns. To rebuild a chain, pass impact's targets and "
         + "dependents. Not with files or since");
+    props.putObject("deployedOnly").put("type", "boolean").put("description", "With files or since (default false): "
+        + "leave out the dependents whose object is not in the library (never built there, or deleted), as impact's "
+        + "deployedOnly; the changed targets always build, and a binding directory in the library is recreated. The "
+        + "report lists them in leftOut (status skipped). SQL objects, whose presence cannot be told, stay in");
     props.putObject("curlib").put("type", "string").put("description", "This call's current library (CHGCURLIB in the "
         + "build job, after the server's --curlib and the spec's own library list hooks, so it wins): the targets the "
         + "spec names without a library (*CURLIB) are built into it. Targets with a library of their own stay there. "
@@ -1639,7 +1651,18 @@ public class McpServer {
       compiler.setOnlyTargets(String.join(",", targets));
     } else if (files != null) compiler.setChangedFiles(files);
     else if (args.hasNonNull("since")) compiler.setSince(args.get("since").asText());
+    compiler.setDeployedOnly(deployedOnly(args, !targets.isEmpty(), files != null || args.hasNonNull("since")));
     return compiler;
+  }
+
+  /* A build or plan's deployedOnly: it filters the dependents of files or since, so it goes with them only */
+  static boolean deployedOnly(JsonNode args, boolean byTargets, boolean byChanges) {
+    if (!args.path("deployedOnly").asBoolean(false)) return false;
+    if (byTargets) throw new IllegalArgumentException("'targets' names what to build: deployedOnly goes with files or since");
+    if (!byChanges) {
+      throw new IllegalArgumentException("deployedOnly goes with files or since: it leaves out their dependents that are not in the library");
+    }
+    return true;
   }
 
   private ObjectNode impact(JsonNode args) throws Exception {
@@ -1738,12 +1761,7 @@ public class McpServer {
       + "a build by files or since still recreates it, with the same entries.";
 
   /* Types whose object name is the target's name: impact can tell whether they are in the library */
-  static final Set<CompilationPattern.ObjectType> PRESENCE_CHECKED = java.util.EnumSet.of(
-      CompilationPattern.ObjectType.PGM, CompilationPattern.ObjectType.SRVPGM, CompilationPattern.ObjectType.MODULE,
-      CompilationPattern.ObjectType.PF, CompilationPattern.ObjectType.LF, CompilationPattern.ObjectType.DSPF,
-      CompilationPattern.ObjectType.PRTF, CompilationPattern.ObjectType.CMD, CompilationPattern.ObjectType.MNU,
-      CompilationPattern.ObjectType.QMQRY, CompilationPattern.ObjectType.DTAARA, CompilationPattern.ObjectType.DTAQ,
-      CompilationPattern.ObjectType.BNDDIR, CompilationPattern.ObjectType.MSGF);
+  static final Set<CompilationPattern.ObjectType> PRESENCE_CHECKED = ObjectDescriptor.PRESENCE_CHECKED;
 
   /* Lists (confirm false) or deletes (confirm true) the targets that exist in the current library, dependents first */
   private ObjectNode clean(JsonNode args) throws Exception {

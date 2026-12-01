@@ -82,6 +82,7 @@ public class ArgParser {
     DRY_RUN       (null, "dry-run",      Kind.FLAG,  "Show commands without executing; a build still connects to the IBM i (--scan <dir> --generate-only -o <file> needs no connection)"),
     DIFF          (null, "diff",         Kind.FLAG,  "Only build changed objects"),
     SINCE         (null, "since",        Kind.VALUE, "Only build targets whose sources changed since this git ref, plus dependents"),
+    DEPLOYED_ONLY (null, "deployed-only", Kind.FLAG, "With --since or --diff: leave out the dependents whose object is not in the library (the changed targets always build)"),
     PUSH          (null, "push",         Kind.VALUE, "Upload the local git repo's sources to this IFS directory and build from there"),
     KEEP_GOING    ("k", "keep-going", Kind.FLAG,  "After a failed target, keep building everything that does not depend on it"),
     MCP           (null, "mcp",          Kind.FLAG,  "Run as an MCP server on stdio. Its capabilities tool says what MC does for a need, without a connection (--tool capabilities --args-json '{\"need\":\"...\"}'); every tool, without connecting: {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"} through --rpc --script - (not with --mcp; --rpc --ssh --script - lists the SSH server's, with clean_remote)"),
@@ -104,7 +105,7 @@ public class ArgParser {
     RPC           (null, "rpc",          Kind.FLAG,  "Plain JSON-RPC for scripts: a tool's result is its JSON itself, a failed call a JSON-RPC error with data.errorKind, and a method may name a tool ({\"id\":1,\"method\":\"status\"})"),
     BATCH         (null, "batch",        Kind.FLAG,  "Non-interactive: no dialog, prompt or SSH_ASKPASS; one request at a time in order; a build that answers 'running' is followed to its end; exit code 1 when a call failed"),
     FAIL_FAST     (null, "fail-fast",    Kind.FLAG,  "With --batch: send no request after the first that failed (on a --socket client call: send none after it)"),
-    CONFIRM       (null, "confirm",      Kind.FLAG,  "With --batch, --tool / --script, a --socket client call, or on a --mcp --socket server as every client's default: confirm: true for every tool call that does not set confirm (no preview round trip); confirm: false stays"),
+    CONFIRM       (null, "confirm",      Kind.FLAG,  "With --batch, --tool / --script, a --socket client call, or on a --mcp --socket server as every client's default: confirm: true for every call to a tool that has confirm and does not set it (no preview round trip); confirm: false stays"),
     EXIT_ON_EOF   (null, "exit-on-eof",  Kind.VALUE, "With --mcp: when the input ends, drain (default: answer every request already read, then exit) or abort (exit at once)"),
     DRAIN_TIMEOUT (null, "drain-timeout", Kind.VALUE, "Seconds a drain waits for the answers (and a build still running over stdio) before it answers them with DRAIN_TIMEOUT (default 900)");
 
@@ -177,6 +178,7 @@ public class ArgParser {
   private boolean verbose;
   private boolean clean;
   private boolean diff;
+  private boolean deployedOnly;
   private boolean noMigrate;
   private String jsonReport;
   private String since;
@@ -342,6 +344,7 @@ public class ArgParser {
       case CLEAN:         clean = true; break;
       case DRY_RUN:       dryRun = true; break;
       case DIFF:          diff = true; break;
+      case DEPLOYED_ONLY: deployedOnly = true; break;
       case NO_MIGRATE:    noMigrate = true; break;
       case GENERATE_ONLY: generateOnly = true; break;
       case MCP:           mcp = true; break;
@@ -610,9 +613,17 @@ public class ArgParser {
       return;  // --project (MC on the IBM i gets the uploaded copy's) is not used by the call itself
     }
     if (target != null) {
-      if (diff || since != null) throw new IllegalArgumentException("--target names the targets to build; it cannot be combined with --diff or --since");
+      if (diff || since != null || deployedOnly) {
+        throw new IllegalArgumentException("--target names the targets to build; it cannot be combined with --diff, --since or --deployed-only");
+      }
       if (mcp || generateOnly) throw new IllegalArgumentException("--target selects targets of a build; it cannot be used with --mcp or --generate-only");
       TargetSelection.parse(target);  // names checked now
+    }
+    if (deployedOnly && mcp) {
+      throw new IllegalArgumentException("--deployed-only goes with a command-line build; over MCP, build and plan take deployedOnly per call");
+    }
+    if (deployedOnly && since == null && !diff) {
+      throw new IllegalArgumentException("--deployed-only goes with --since or --diff: it leaves out the dependents whose object is not in the library");
     }
     if (remote) {
       if (mcp) throw new IllegalArgumentException("--remote builds from the command line; the MCP server over SSH is --mcp --ssh");
@@ -620,7 +631,7 @@ public class ArgParser {
       if (yamlFile != null || scanRoot != null || tobiRoot != null || importSelection != null || baseFile != null
           || push != null || outputFile != null || generateOnly || since != null) {
         throw new IllegalArgumentException("--remote takes --project and the build options (-x, -v, -c, -k, --dry-run, --diff, "
-            + "--no-migrate, --lib, --libl, --curlib, --json, --clean-remote); the sources come from the --project folder, "
+            + "--deployed-only, --no-migrate, --lib, --libl, --curlib, --json, --clean-remote); the sources come from the --project folder, "
             + "and the IBM i copy has no git history");
       }
       if (hostServers) throw new IllegalArgumentException("Use either --remote or --host-servers");
@@ -1173,6 +1184,11 @@ public class ArgParser {
     return noMigrate;
   }
 
+  /** {@code --deployed-only}: with --since / --diff, dependents whose object is not in the library are left out. */
+  public boolean isDeployedOnly() {
+    return deployedOnly;
+  }
+
   /** {@code --since} git ref, or null for a full (or --diff) build. */
   public String getSince() {
     return since;
@@ -1232,6 +1248,10 @@ public class ArgParser {
     if (requests) batch = true;
     if (!tools.isEmpty()) rpc = true;
     if (socketClient()) {
+      if (deployedOnly) {
+        throw new IllegalArgumentException("--deployed-only goes with a command-line build; to a --socket server, build and "
+            + "plan take deployedOnly in --args-json");
+      }
       Set<Option> serverOnly = EnumSet.copyOf(given);
       serverOnly.retainAll(SOCKET_SERVER_ONLY);
       if (!serverOnly.isEmpty()) {

@@ -156,7 +156,10 @@ set up by `--setup-vscode` for Copilot; a terminal agent uses SSH.
 
 **Register the server before the client starts.** Clients load MCP servers at start: one added mid-session (`claude
 mcp add` while Claude Code runs, an edit to `opencode.json` or `config.toml`) has no tools in that session. Tell the
-user to restart the client, or in Claude Code to reconnect it with `/mcp`; you cannot do it from inside the session.
+user to restart the client, or in Claude Code to reconnect it with `/mcp` (or quit and `claude --continue` to keep the
+conversation); you cannot do it from inside the session. Stop there and ask: then go on with the MCP tools. `--tool`
+and `--mcp --socket` are for shell scripts and CI, not a stand-in for the tools. `claude mcp add --scope project`
+writes `.mcp.json`, which Claude Code asks the user to approve at its next start.
 Then call `status`: `no project` means the client runs outside the repository (call `open_project`); then `plan`
 without arguments: a list of targets means MC reached the IBM i and understood the project.
 "Connected" in the client (`opencode mcp list`, `claude mcp list`, `/mcp`) only means MC runs on the PC: it answers at

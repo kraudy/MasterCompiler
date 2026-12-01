@@ -1,10 +1,13 @@
 package com.github.kraudy.compiler;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -48,6 +51,9 @@ public class BuildReport {
   public List<SignatureChange> signatureChanges;  // service programs built whose callers are bound to an old signature
   public String cancelled;       // cancel tool: how the build was stopped
   public String skippedNote;     // compact without showSkipped: the skipped targets are only counted
+  public List<String> leftOut;   // deployedOnly: dependents not in the library, not built (status skipped)
+  public String leftOutNote;
+  public String deployedOnly;    // deployedOnly could not check the library: everything was built
   public List<String> formerTargets;  // objects MC built for targets the spec no longer has (clean formerTargets: true)
   public List<String> wouldReplace;   // plan: objects there now that this project did not build (build noOverwrite refuses them)
   public Integer globalHooksLeftOut;  // globalHooks: false: the spec's global hooks that did not run (library list aside)
@@ -82,6 +88,7 @@ public class BuildReport {
     public String failedCommand;  // when a hook or test failed: that command; command is the compile's
     public String error;
     public String warning;  // destructive step, e.g. an existing PF deleted and created again
+    public String reason;   // a skipped target that is not unchanged: why it was left out (deployedOnly)
     public List<String> writes;  // database files the program can change and where they resolve: "CUSTMAST update -> APPLIB"
     public List<String> bindingDirectories;  // BNDDIR param / ctl-opt bnddir and where each resolves: "APPDIR -> APPLIB"
     public List<String> unresolvedSymbols;   // CPD5D02 Definition not found for symbol ...
@@ -220,11 +227,16 @@ public class BuildReport {
     return t.errors.size() + " " + words[t.errors.size() == 1 ? 0 : 1] + ", max severity " + max;
   }
 
+  /* Joblog ids of severity 30 that are not errors when anything else is: CPD000D, a command not marked threadsafe in
+     MC's multithreaded job (QMLTTHDACN *MSG: it still runs). Alone in a failed target it is the reason (*NORUN) */
+  static final Set<String> ERROR_ONLY_ALONE = new HashSet<String>(Arrays.asList("CPD000D"));
+
   /* showSkipped false: unchanged targets are only counted (skipped), not listed: small builds stay small */
   public void compact(int minSeverity, boolean showSkipped) {
+    int unchanged = skipped - (leftOut != null ? leftOut.size() : 0);  // leftOut lists the others
     if (!showSkipped && skipped > 0) {
       targets.removeIf(t -> SKIPPED.equals(t.status));
-      skippedNote = skipped + " unchanged target(s) skipped and not listed (showSkipped: true lists them)";
+      if (unchanged > 0) skippedNote = unchanged + " unchanged target(s) skipped and not listed (showSkipped: true lists them)";
     }
     summary = new ArrayList<String>();
     for (TargetResult t : targets) {
@@ -246,6 +258,7 @@ public class BuildReport {
         t.messages = null;
       }
       List<JoblogMessage> joblog = new ArrayList<JoblogMessage>();
+      List<CompileError> aside = new ArrayList<CompileError>();  // ERROR_ONLY_ALONE's
       java.util.Set<String> seenJoblog = new java.util.HashSet<String>();
       if (t.joblog != null) {
         for (JoblogMessage m : t.joblog) {
@@ -268,7 +281,7 @@ public class BuildReport {
               e.id = m.id;
               e.severity = m.severity;
               e.message = m.text;
-              errors.add(e);
+              (ERROR_ONLY_ALONE.contains(m.id) ? aside : errors).add(e);
             }
           } else if (m.severity >= minSeverity && !BUILT.equals(t.status)) {
             joblog.add(m);
@@ -285,6 +298,14 @@ public class BuildReport {
           e.message = m.text;
           errors.add(e);
         }
+        if (errors.isEmpty()) {  // nothing else says why: the command was refused (*NORUN)
+          errors.addAll(aside);
+          aside.clear();
+        }
+      }
+      if (!aside.isEmpty() && minSeverity == 0) {  // not the reason: informational, as the other ones
+        if (t.messages == null) t.messages = new ArrayList<CompileError>();
+        t.messages.addAll(aside);
       }
       t.errors = errors.isEmpty() ? null : errors;
       t.joblog = joblog.isEmpty() ? null : joblog;
@@ -325,6 +346,19 @@ public class BuildReport {
       }
     }
     if (cancelled != null) summary.add("cancelled: " + cancelled);
+  }
+
+  static final String LEFT_OUT = "not in the library: deployedOnly leaves it out";
+  static final String LEFT_OUT_NOTE = "Not in the library: deployedOnly leaves them out; build them by targets, or "
+      + "without deployedOnly";
+  static final String DEPLOYED_ONLY_IGNORED = "ignored: the library could not be checked";
+
+  /* A dependent deployedOnly left out: skipped, with why, and listed in leftOut */
+  void leaveOut(TargetResult skipped) {
+    skipped.reason = LEFT_OUT;
+    if (leftOut == null) leftOut = new ArrayList<String>();
+    leftOut.add(skipped.target);
+    leftOutNote = LEFT_OUT_NOTE;
   }
 
   public TargetResult add(String target, String status) {

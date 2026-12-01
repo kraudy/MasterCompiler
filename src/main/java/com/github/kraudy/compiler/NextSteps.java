@@ -47,6 +47,10 @@ final class NextSteps {
 
   /* host, user, port and connection come from --doctor when it knows them (null: a placeholder) */
   /* Where the spec's library list goes: --doctor and the next steps say it */
+  /* An agent that registered the server itself: what it does next (it cannot restart its own client) */
+  static final String NO_RESTART = "An agent cannot restart its own client: stop and ask the user to restart it (Claude "
+      + "Code: /mcp, or quit and claude --continue to keep the conversation), then go on with the MCP tools. --tool and "
+      + "--mcp --socket are for shell scripts, not a stand-in for the tools.";
   static final String LIBRARY_LIST = "The library list: --libl / --curlib (or Code for IBM i's, or the spec's CHGLIBL / "
       + "ADDLIBLE hooks) is applied to MC's build job; screen_open applies the same list to a 5250 session after the "
       + "sign-on (libraryList, default true), and status shows it (libraryListCommand). No CHGLIBL by hand.";
@@ -87,7 +91,8 @@ final class NextSteps {
         + "shows it.\n");
     out.append(LIBRARY_LIST + "\n");
     out.append("Then restart the client (Claude Code: /mcp reconnects): a server registered while it runs has no tools "
-        + "until then. The password itself never goes in these commands or in the chat.");
+        + "until then. The password itself never goes in these commands or in the chat.\n");
+    out.append(NO_RESTART);
     return out.toString();
   }
 

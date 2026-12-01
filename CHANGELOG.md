@@ -3,6 +3,26 @@
 What changed in each release, for people updating MasterCompiler (MC) and for agents reading the setup guide.
 Download any release from https://github.com/kraudy/MasterCompiler/releases.
 
+## v0.3.55
+
+- `build` and `plan` take `deployedOnly` (with `files` or `since`, default off), and the command line `--deployed-only`
+  (with `--since` or `--diff`): the changed targets always build, and a dependent whose object is not in its library
+  (never built there, or deleted) is left out, a binding directory included (one in the library is recreated). The
+  report lists them in `leftOut` (status `skipped`, with a `reason`); SQL objects, whose presence cannot be told, stay
+  in. When the library cannot be checked everything builds and `deployedOnly` says so. It takes `--remote` too.
+- `--confirm` (on a call, or on a `--mcp --socket` server for every client) fills `confirm: true` only in tools that
+  have `confirm`. Before, it went into every call, and `screen_send` with `command` refused it (and an explicit
+  `confirm: false`): typing a command failed on such a server whatever the client sent. `screen_send` now also lets
+  a `confirm` pass, for an older server that still fills it.
+- A build report no longer lists CPD000D ("Command ... not safe for a multithreaded job", a severity-30 diagnostic of
+  MC's multithreaded job; the command still runs) among a target's `errors` or counts it in "(and N more in errors)".
+  When it is all a failed target has, it stays: then it is the reason (the system refused the command).
+- A `--mcp --socket` server says on stderr when it starts that it is for shell scripts: an agent uses MC as MCP tools
+  from its client's entry. `--help`'s end, the setup skill and docs/Agents.md say that an agent that registered MC
+  mid-session asks the user to restart the client (Claude Code: `/mcp`, or quit and `claude --continue`) instead of
+  calling MC through a socket. The mastercompiler skill says where a failed build's report is in a `--rpc` answer
+  (`.error.data.result`).
+
 ## v0.3.54
 
 - `capabilities` takes `needs`, a list (each item of a wishlist or of feedback), and answers each in short in one

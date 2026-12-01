@@ -694,13 +694,7 @@ final class ScreenTools {
     String commandEntry = null;
     if (args.has("command")) {
       if (attention || reset) throw new IllegalArgumentException("A command goes with a key that sends it (Enter, F4, ...), not " + key);
-      for (Iterator<String> names = args.fieldNames(); names.hasNext();) {
-        String name = names.next();
-        if (!WITH_COMMAND.contains(name)) {
-          throw new IllegalArgumentException("'command' goes without '" + name + "' (it may open the Command Entry "
-              + "display first): send that in another screen_send");
-        }
-      }
+      withCommand(args);
       String cmd = args.get("command").isTextual() ? args.get("command").asText().trim() : "";
       if (cmd.isEmpty()) throw new IllegalArgumentException("Give the CL 'command', e.g. CALL PGM(PGM1) or QSH CMD('...')");
       if (cmd.contains("\n") || cmd.contains("\r")) {
@@ -720,6 +714,18 @@ final class ScreenTools {
     }
     if (recordingNote != null) answer.put("recording", recordingNote);
     return result(mapper.writeValueAsString(raw(screen, args, answer)), false);
+  }
+
+  /* Refuses an argument that does not go with 'command'; confirm is let pass (an older --confirm server fills it in every
+   * call, and screen_send has no preview, so it means nothing here) */
+  static void withCommand(JsonNode args) {
+    for (Iterator<String> names = args.fieldNames(); names.hasNext();) {
+      String name = names.next();
+      if (!WITH_COMMAND.contains(name) && !name.equals("confirm")) {
+        throw new IllegalArgumentException("'command' goes without '" + name + "' (it may open the Command Entry "
+            + "display first): send that in another screen_send");
+      }
+    }
   }
 
   /* screen_send's arguments that go with 'command': it may change the screen first, so none of this screen's fields */

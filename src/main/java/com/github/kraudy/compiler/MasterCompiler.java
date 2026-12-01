@@ -67,6 +67,10 @@ public class MasterCompiler{
   private int builtCount = 0;
   private int skippedCount = 0;
   private Set<TargetKey> rebuildSet = new HashSet<TargetKey>();
+  private Set<TargetKey> seeds = new HashSet<TargetKey>();  // --since / --diff / changed files: the changed targets
+  private boolean hooksMerged = false;  // build() put libraryHooks and callLibraries into globalSpec.before
+  private boolean deployedOnly = false;  // leave out the dependents (not seeds) whose object is not in the library
+  private Set<TargetKey> leftOut = new HashSet<TargetKey>();  // what deployedOnly left out
   private BuildReport report = new BuildReport();
   private BuildProgress progress;  // where the build is now (build_status, whats_running, cancel)
   private JobWatch watch;          // looks at / stops the build job from another connection
@@ -112,6 +116,10 @@ public class MasterCompiler{
     this.since = since;
   }
 
+  public void setDeployedOnly(boolean deployedOnly) {
+    this.deployedOnly = deployedOnly;
+  }
+
   /* --target NAME[,NAME.TYPE...]: only those targets; throws IllegalArgumentException when one names no target */
   public void setOnlyTargets(String selection) {
     if (selection == null) {
@@ -153,6 +161,7 @@ public class MasterCompiler{
    * CHGCURLIB, ADDLIBLE, RMVLIBLE; a Cmd's too), so they win and the hooks after it see them
    */
   private List<CommandObject> beforeHooks() {
+    if (hooksMerged) return globalSpec.before;  // build() merged them into it: the call's are there already
     List<CommandObject> hooks = new ArrayList<CommandObject>(libraryHooks);
     hooks.addAll(globalSpec.before);
     int at = 0;
@@ -233,6 +242,7 @@ public class MasterCompiler{
       List<CommandObject> before = beforeHooks();
       globalSpec.before.clear();
       globalSpec.before.addAll(before);
+      hooksMerged = true;
 
       /* Push local sources to the IFS; the job then compiles from that copy */
       if (push != null) {
@@ -270,6 +280,7 @@ public class MasterCompiler{
       if (since != null || changedFiles != null) collectSinceRebuildSet();
       else if (diff) collectDiffRebuildSet();
       else if (onlyTargets != null) rebuildSet.addAll(TargetSelection.select(globalSpec.targets.keySet(), onlyTargets));
+      if (deployedOnly && (since != null || changedFiles != null || diff)) leaveOutUndeployed();
 
       /* Build each target */
       buildTargets(globalSpec.targets);
@@ -351,8 +362,10 @@ public class MasterCompiler{
         if (!rebuildSet.contains(key)) {
           this.skippedCount++;
           if (reporting()) {
+            boolean out = leftOut.contains(key);  // before resolveLibrary: a *CURLIB key's hash changes with it
             resolveLibrary(key);
-            report.add(key.asString(), BuildReport.SKIPPED);
+            BuildReport.TargetResult skipped = report.add(key.asString(), BuildReport.SKIPPED);
+            if (out) report.leaveOut(skipped);
           }
           if (verbose) logger.info((onlyTargets != null ? "Skipping target not selected: " : "Skipping unchanged target: ") + key.asString() + (diff ? key.getTimestmaps() : ""));
           continue;
@@ -1045,8 +1058,30 @@ public class MasterCompiler{
     }
   }
 
+  /*
+   * deployedOnly: the dependents (not the seeds) whose object is not in its library are left out, one existence check
+   * each; a *CURLIB target is looked for in this build's current library. Types whose presence cannot be told (SQL
+   * objects) stay in. When the library cannot be checked, everything builds and the report says so.
+   */
+  private void leaveOutUndeployed() {
+    Set<TargetKey> missing;
+    try {
+      /* Where *CURLIB targets go, also in a plan, whose hooks did not run (asked only when one is there) */
+      String curlib = rebuildSet.stream().anyMatch(TargetKey::isCurLib) ? buildCurLib() : null;
+      missing = DiffPlanner.undeployed(globalSpec, rebuildSet, seeds,
+          key -> odes.inLibrary(key, key.isCurLib() ? curlib : key.getLibrary()));
+    } catch (SQLException e) {
+      logger.warn("deployedOnly: the library could not be checked ({}): building every dependent", e.getMessage());
+      if (reporting()) report.deployedOnly = BuildReport.DEPLOYED_ONLY_IGNORED;
+      return;
+    }
+    rebuildSet.removeAll(missing);
+    leftOut = missing;
+    if (verbose) logger.info("deployedOnly: {} dependent(s) not in the library left out", missing.size());
+  }
+
   private void collectDiffRebuildSet() throws SQLException {
-    Set<TargetKey> seeds = new HashSet<TargetKey>();
+    seeds = new HashSet<TargetKey>();
     for (TargetKey key : globalSpec.targets.keySet()) {
       sourceDes.getObjectTimestamps(key);
       if (key.needsRebuild()) {
@@ -1065,7 +1100,7 @@ public class MasterCompiler{
     Set<String> changed = changedFiles != null
         ? changedFiles
         : GitChanges.changedFiles(globalSpec.getBaseDirectory(), since);
-    Set<TargetKey> seeds = new HashSet<TargetKey>();
+    seeds = new HashSet<TargetKey>();
     /* The spec itself changed: targets that exist only there (binding directories, data areas, ...) are rebuilt */
     boolean specChanged = false;
     for (String file : changed) {
@@ -1535,6 +1570,7 @@ public class MasterCompiler{
         );
       compiler.setJsonReport(parser.getJsonReport());
       compiler.setSince(parser.getSince());
+      compiler.setDeployedOnly(parser.isDeployedOnly());
       compiler.setOnlyTargets(parser.getTarget());
       Code4iConfig code4i = code4i(parser);
       compiler.setLibraryHooks(libraryHooks(parser, code4i));

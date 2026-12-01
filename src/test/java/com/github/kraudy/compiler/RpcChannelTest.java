@@ -164,6 +164,20 @@ class RpcChannelTest {
   }
 
   @Test
+  void confirmIsFilledOnlyInToolsThatHaveIt() throws Exception {
+    RpcChannel.Options options = options();
+    options.rpc = true;
+    options.confirm = true;
+    options.drainSeconds = 5;
+    RpcChannel channel = channel("{\"id\":1,\"method\":\"screen_send\",\"params\":{\"command\":\"DSPLIBL\"}}\n"
+        + "{\"id\":2,\"method\":\"sql\",\"params\":{\"statement\":\"VALUES 1\"}}\n"
+        + "{\"id\":3,\"method\":\"clean\",\"params\":{\"confirm\":false}}\n", options);
+    assertFalse(channel.next().node.path("params").path("arguments").has("confirm"), "screen_send has no confirm");
+    assertTrue(channel.next().node.path("params").path("arguments").path("confirm").asBoolean());
+    assertFalse(channel.next().node.path("params").path("arguments").path("confirm").asBoolean(true), "confirm: false stays");
+  }
+
+  @Test
   void batchFollowsARunningBuildToItsEnd() throws Exception {
     RpcChannel.Options options = options();
     options.batch = true;

@@ -176,7 +176,7 @@ final class RpcChannel {
     UnixSockets.Listener listener = UnixSockets.listen(path);  // refused: the socket there is someone else's, left alone
     try {
       Runtime.getRuntime().addShutdownHook(new Thread(listener::close));  // ended by a signal too
-      ready(parser, stdout, path);
+      ready(parser, stdout, System.err, path);
       while (true) {
         try (SocketChannel client = listener.channel.accept()) {
           RpcChannel channel = new RpcChannel(UnixSockets.in(client), UnixSockets.out(client), options, false);
@@ -191,8 +191,12 @@ final class RpcChannel {
     }
   }
 
-  /* The socket listens: a notification on stdout, and on --ready-fd */
-  private static void ready(ArgParser parser, PrintStream stdout, Path path) {
+  /* Said on stderr when a socket server starts: an agent that cannot reach MC's tools is not meant to come here */
+  static final String SOCKET_NOTE = "MasterCompiler socket server: for shell scripts (--socket --tool / --script "
+      + "clients). An agent uses MC as MCP tools from its client's entry (claude mcp add, .mcp.json), not through this socket.";
+
+  /* The socket listens: a notification on stdout (and on --ready-fd), the note above on stderr */
+  static void ready(ArgParser parser, PrintStream stdout, PrintStream stderr, Path path) {
     ObjectNode note = mapper.createObjectNode();
     note.put("jsonrpc", "2.0");
     note.put("method", "notifications/ready");
@@ -200,6 +204,8 @@ final class RpcChannel {
     byte[] line = (note.toString() + "\n").getBytes(StandardCharsets.UTF_8);
     stdout.write(line, 0, line.length);
     stdout.flush();
+    stderr.println(SOCKET_NOTE);
+    stderr.flush();
     if (parser.getReadyFd() < 0) return;
     try (OutputStream fd = new FileOutputStream("/dev/fd/" + parser.getReadyFd())) {
       fd.write(line);
@@ -531,7 +537,8 @@ final class RpcChannel {
       call.set("params", params);
       method = "tools/call";
     }
-    if (options.confirm && method.equals("tools/call") && call.path("params").isObject()) {
+    if (options.confirm && method.equals("tools/call") && call.path("params").isObject()
+        && McpServer.CONFIRMED.contains(call.path("params").path("name").asText())) {  // a tool without confirm gets none
       ObjectNode params = (ObjectNode) call.get("params");
       if (!params.path("arguments").isObject()) params.putObject("arguments");
       ObjectNode arguments = (ObjectNode) params.get("arguments");

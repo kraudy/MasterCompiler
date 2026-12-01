@@ -87,5 +87,7 @@ With the `mastercompiler` server registered, use its tools; its `capabilities` t
 need (no connection needed), so ask it before proposing a new MC feature or scripting around MC. Without it, a terminal agent can run the jar directly
 (`--scan`, `--dry-run`, `--json`, `--remote`; see the [mastercompiler skill](../skills/mastercompiler/SKILL.md)) with the
 password from the same file or command. An authentication failure is never a reason to switch from one to the other. For
-several calls from a shell script, `--tool <name> --args-json '<object>'` (repeatable) or a `--mcp --socket <path>`
-server keeps one IBM i job across them ([Scripts and shell pipes](Cli.md#scripts-and-shell-pipes)).
+several calls from a shell script or CI, `--tool <name> --args-json '<object>'` (repeatable) or a `--mcp --socket <path>`
+server keeps one IBM i job across them ([Scripts and shell pipes](Cli.md#scripts-and-shell-pipes)). These are for
+scripts: an agent with the server registered uses its tools, and one that registered it mid-session asks the user to
+restart the client (Claude Code: `/mcp`, or quit and `claude --continue`) instead of calling MC through a socket.

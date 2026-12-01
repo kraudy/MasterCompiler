@@ -1,9 +1,12 @@
 package com.github.kraudy.compiler;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.EnumSet;
+import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -88,6 +91,25 @@ public class ObjectDescriptor {
    * Whether the target exists in its own library (the current library for curlib targets): a same-named
    * object elsewhere in the library list is not this target.
    */
+  /* Types whose object name is the target's name (OBJECT_STATISTICS finds them): their presence can be told; an SQL
+     object's SQL name need not be its object's */
+  static final Set<ObjectType> PRESENCE_CHECKED = EnumSet.of(ObjectType.PGM, ObjectType.SRVPGM, ObjectType.MODULE,
+      ObjectType.PF, ObjectType.LF, ObjectType.DSPF, ObjectType.PRTF, ObjectType.CMD, ObjectType.MNU, ObjectType.QMQRY,
+      ObjectType.DTAARA, ObjectType.DTAQ, ObjectType.BNDDIR, ObjectType.MSGF);
+
+  /* Whether a PRESENCE_CHECKED target's object is in this library (the key is not changed) */
+  boolean inLibrary(TargetKey key, String library) throws SQLException {
+    try (PreparedStatement ps = connection.prepareStatement("SELECT 1 FROM TABLE(QSYS2.OBJECT_STATISTICS("
+        + "OBJECT_SCHEMA => ?, OBJTYPELIST => ?, OBJECT_NAME => ?)) LIMIT 1")) {
+      ps.setString(1, library);
+      ps.setString(2, key.getObjectType());
+      ps.setString(3, key.getObjectName());
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next();
+      }
+    }
+  }
+
   public void objectExists(TargetKey key) throws SQLException {
     key.setObjectExists(false);  // what it is now: a plan before the build (noOverwrite) marked it there after its dry compile
     if (key.getObjectTypeEnum() == ObjectType.FUNCTION) {
