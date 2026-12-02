@@ -3,6 +3,29 @@
 What changed in each release, for people updating MasterCompiler (MC) and for agents reading the setup guide.
 Download any release from https://github.com/kraudy/MasterCompiler/releases.
 
+## v0.3.56
+
+- `run_command` with `QSH` / `STRQSH`: what the Qshell command prints (stdout and stderr: `gcc`, `ld`, `make`) comes
+  back in `output` (its last 200 lines; `outputLines` when there were more) with `exitStatus` (`signal` or
+  `exception` when it did not end normally), instead of going to a
+  QPRINT spooled file. MC sets `QIBM_QSH_CMD_OUTPUT` to a file of its own in `/tmp` for that call only, reads it,
+  deletes it through the file system (also when a cancel ended the job) and puts the job's own value back. `success` stays the CL command's; `exitStatus` is the Qshell
+  command's.
+- New read-only tools, on the job's own connection (no sign-on of their own):
+  - `ifs_read`: lines of an IFS stream file in one string (`startLine` / `maxLines`, or `tail`; up to 2000 lines and
+    64 KB). The bytes are taken as UTF-8 when they are valid UTF-8, whatever CCSID the file is tagged with (a PASE
+    `>` redirect writes UTF-8 into a file tagged EBCDIC), else in the tag's CCSID; `decodedAs` says which. A file over
+    4 MB: its first 4 MB, or its last with `tail`. Where MC runs on the IBM i it reads the file itself (a tail seeks
+    to the end); elsewhere through `IFS_READ_BINARY`. Symbolic links are followed (`linkTo`), as for `ifs_list`.
+  - `ifs_list`: one level of an IFS folder, each entry's name, type, size, CCSID, mode (`755`), owner and change
+    time.
+- `upload_file`: the scripts PASE reads line by line (`.sh`, `.bash`, `.ksh`, `.awk`, `.exp`, `.mk`, `Makefile`)
+  go with LF line ends, also inside an archive with `extract` (a CRLF from Windows left a `\r` in each line for
+  `sh` and `ld -bE:`); the preview's `eol` says how many line ends change. `eol: keep` sends them as they are,
+  `eol: lf` converts any text file. More files are text, tagged UTF-8 (CCSID 1208): `.exp`, `.cpp`, `.cc`, `.hpp`,
+  `.rs`, `.toml`, `.awk`, `.mk`, `.bash`, `.ksh`, `.pl`, `.rb`, `.go`, `.ts`, `Makefile`. The tool says that several
+  files go in one preview and one confirm as an archive with `extract`.
+
 ## v0.3.55
 
 - `build` and `plan` take `deployedOnly` (with `files` or `since`, default off), and the command line `--deployed-only`

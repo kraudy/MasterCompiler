@@ -1,11 +1,17 @@
 package com.github.kraudy.compiler;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -48,7 +54,14 @@ final class FileUpload {
   static final int MAX_ENTRIES = 5000;      // extract: files and folders of one archive
   private static final List<String> TEXT = Arrays.asList("txt", "json", "yaml", "yml", "xml", "properties", "csv", "sql",
       "md", "html", "js", "sh", "conf", "cfg", "ini", "rpgle", "sqlrpgle", "clle", "cmd", "pnlgrp", "dspf", "pf", "lf",
-      "bnd", "rpgleinc", "cbl", "cblle", "sqlcblle", "c", "h", "py", "java");
+      "bnd", "rpgleinc", "cbl", "cblle", "sqlcblle", "c", "h", "py", "java", "exp", "cpp", "cc", "cxx", "hpp", "hh", "rs",
+      "toml", "awk", "mk", "bash", "ksh", "pl", "rb", "go", "ts", "makefile", "gnumakefile");
+  /* Read line by line by PASE (sh, awk, ld -bE:), where a \r is part of the line: these go with LF line ends (a file
+     edited on Windows has CRLF) unless eol: keep */
+  private static final Set<String> LF_ENDS = new HashSet<String>(Arrays.asList("sh", "bash", "ksh", "awk", "exp", "mk",
+      "makefile", "gnumakefile"));
+  /* eol: lf (every text file with LF line ends), keep (as they are); not given: LF_ENDS by name */
+  static final List<String> EOLS = Arrays.asList("lf", "keep");
   /* Never an upload folder: the system's own, and the library file system */
   private static final List<String> SYSTEM = Arrays.asList("/", "/QSYS.LIB", "/QIBM", "/QOPENSYS", "/QOPENSYS/QIBM",
       "/QOPENSYS/USR", "/QOPENSYS/PKGS", "/QOPENSYS/ETC", "/QDLS", "/QOPT", "/QFILESVR.400", "/QNTC", "/DEV", "/ETC", "/USR", "/BIN");
@@ -178,8 +191,15 @@ final class FileUpload {
     /* A symbolic link on the way (the folder or the file) must not lead out of the allowed folders */
     checkInside(ifs, path, allowed);
     boolean text = isText(name);
+    String eol = eol(args);
+    if ("lf".equals(eol) && !text) throw new IllegalArgumentException("eol: lf goes with a text file; " + name + " is copied as it is");
+    long crlfs = toLf(name, eol) ? crlf(local) : 0;  // 0: LF already, or as it is
     result.put("to", path);
     result.put("ccsid", text ? "1208 (text, UTF-8)" : "bytes copied as they are; the CCSID tag is the system's default for a new file");
+    if (crlfs > 0) {
+      result.put("eol", "CRLF to LF: " + crlfs + " line ends; " + (local.length() - crlfs) + " bytes go "
+          + "(eol: keep sends it as it is)");
+    }
     if (ifs.isFolder(path)) throw new IllegalArgumentException(path + " is a folder");
     long[] existing = ifs.stat(path);
     if (existing != null) {
@@ -190,11 +210,20 @@ final class FileUpload {
       result.put("next", "Nothing was uploaded. Show this to the user; if they agree, call again with confirm: true.");
       return result;
     }
-    ifs.put(local, path);
-    long[] arrived = ifs.stat(path);
-    if (arrived == null || arrived[0] != local.length()) {
-      throw new IllegalStateException("The upload of " + path + " did not complete: " + (arrived == null ? 0 : arrived[0]) + " of "
-          + local.length() + " bytes");
+    File sent = local;
+    try {
+      if (crlfs > 0) {
+        sent = Files.createTempFile("mc-upload", ".lf").toFile();  // owner only; deleted below whatever happens
+        lf(local, sent);
+      }
+      ifs.put(sent, path);
+      long[] arrived = ifs.stat(path);
+      if (arrived == null || arrived[0] != sent.length()) {
+        throw new IllegalStateException("The upload of " + path + " did not complete: " + (arrived == null ? 0 : arrived[0]) + " of "
+            + sent.length() + " bytes");
+      }
+    } finally {
+      if (sent != local) Files.deleteIfExists(sent.toPath());
     }
     if (text) ifs.utf8(path);
     result.put("uploaded", true);
@@ -211,7 +240,50 @@ final class FileUpload {
   }
 
   private static boolean isText(String name) {
-    return TEXT.contains(name.contains(".") ? name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT) : "");
+    return TEXT.contains(kind(name));
+  }
+
+  /* What a file is by name: its extension, or the whole name when it has none (Makefile); lower case */
+  private static String kind(String name) {
+    String file = name.substring(name.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
+    return file.contains(".") ? file.substring(file.lastIndexOf('.') + 1) : file;
+  }
+
+  /* The eol argument, checked: null when not given */
+  static String eol(JsonNode args) {
+    if (!args.hasNonNull("eol")) return null;
+    String eol = args.get("eol").asText("").trim().toLowerCase(Locale.ROOT);
+    if (!EOLS.contains(eol)) throw new IllegalArgumentException("eol is one of " + EOLS + ": " + args.get("eol").asText());
+    return eol;
+  }
+
+  /* Whether this file goes with LF line ends */
+  static boolean toLf(String name, String eol) {
+    return isText(name) && (eol == null ? LF_ENDS.contains(kind(name)) : eol.equals("lf"));
+  }
+
+  /* The CRs before an LF in a file, read once through a buffer (a large file is never held whole) */
+  static long crlf(File file) throws IOException {
+    return lf(file, null);
+  }
+
+  /* Writes 'to' (when given) as 'from' with each CR before an LF taken out; returns how many were taken out */
+  static long lf(File from, File to) throws IOException {
+    long taken = 0;
+    try (InputStream in = new BufferedInputStream(new FileInputStream(from));
+        OutputStream out = to == null ? null : new BufferedOutputStream(new FileOutputStream(to))) {
+      boolean cr = false;  // a CR read and not written yet: it goes unless an LF follows
+      for (int b = in.read(); b >= 0; b = in.read()) {
+        if (cr) {
+          if (b == '\n') taken++;
+          else if (out != null) out.write('\r');
+        }
+        cr = b == '\r';
+        if (!cr && out != null) out.write(b);
+      }
+      if (cr && out != null) out.write('\r');
+    }
+    return taken;
   }
 
   /* path, its links resolved, is still in one of the allowed folders */
@@ -321,6 +393,10 @@ final class FileUpload {
       }
       long text = unpacked.files.keySet().stream().filter(FileUpload::isText).count();
       result.put("textFiles", text + " tagged UTF-8 (CCSID 1208); the others' bytes are copied as they are");
+      String eol = eol(args);
+      long lfFiles = unpacked.files.keySet().stream().filter(f -> toLf(f, eol)).count();
+      if (lfFiles > 0) result.put("eol", lfFiles + " file(s) go with LF line ends (CRLF taken out" + (eol == null
+          ? ": scripts PASE reads, sh, awk, exp, Makefile; eol: keep sends them as they are)" : ")"));
       if (!replaced.isEmpty()) {
         result.put("replaces", replaced.size() + " existing file(s): " + String.join(", ", replaced.subList(0, Math.min(20, replaced.size())))
             + (replaced.size() > 20 ? ", ..." : ""));
@@ -336,6 +412,11 @@ final class FileUpload {
       for (Map.Entry<String, Path> file : unpacked.files.entrySet()) {
         String remote = to + "/" + file.getKey();
         File copy = file.getValue().toFile();
+        if (toLf(file.getKey(), eol) && crlf(copy) > 0) {  // the private copy itself, through one beside it
+          Path withLf = Files.createTempFile(work, "lf", ".tmp");
+          lf(copy, withLf.toFile());
+          Files.move(withLf, copy.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
         ifs.put(copy, remote);
         long[] arrived = ifs.stat(remote);
         if (arrived == null || arrived[0] != copy.length()) {

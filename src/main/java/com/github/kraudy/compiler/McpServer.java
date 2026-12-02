@@ -98,7 +98,7 @@ public class McpServer {
   /* With no project open (--mcp started outside a repository), only these answer; the rest say how to open one */
   static final Set<String> WITHOUT_PROJECT = new HashSet<String>(java.util.Arrays.asList("status", "open_project", "sql",
       "find_object", "find_source", "joblog", "spool", "build_status", "whats_running", "cancel", "screen_open", "screen",
-      "screen_send", "screen_close"));
+      "screen_send", "screen_close", "ifs_read", "ifs_list"));
   /* Tools that change something (the IBM i, or a file a confirmed dest replaces anywhere on this PC): MCP's destructive hint */
   static final Set<String> DESTRUCTIVE = new HashSet<String>(java.util.Arrays.asList("build", "clean", "clean_remote",
       "call_program", "copy_rows", "upload_file", "cancel", "run_command", "debug_program", "screen_open", "screen_send",
@@ -807,14 +807,18 @@ public class McpServer {
     uploadProps.putObject("name").put("type", "string").put("description", "File name there (default: the same name)");
     uploadProps.putObject("extract").put("type", "boolean").put("description", "true: the file is a .zip, .tar, .tar.gz or "
         + ".tgz; its files and folders go into 'to' (only files and folders, names inside the archive, up to "
-        + FileUpload.MAX_ENTRIES + " entries and 512 MB unpacked), each written as a single upload is. Not with 'name'");
+        + FileUpload.MAX_ENTRIES + " entries and 512 MB unpacked), each written as a single upload is. Not with 'name'. "
+        + "Several files in one preview and one confirm: put them in an archive and extract it");
+    uploadProps.putObject("eol").put("type", "string").put("description", "Line ends of text files: lf (CRLF taken out), "
+        + "keep (as they are). By default the scripts PASE reads line by line (.sh, .bash, .ksh, .awk, .exp, .mk, "
+        + "Makefile) go with LF, where a \\r would be part of the line (a file edited on Windows), and the rest as they are");
     uploadProps.putObject("confirm").put("type", "boolean")
         .put("description", "false (default): show what would be uploaded and what it replaces. true: upload, after the user agreed");
     uploadSchema.putArray("required").add("file").add("to");
     tools.add(tool("upload_file",
         "Upload a file of the project folder or of the spec's uploadSources (folders on the PC beside it: a workspace's "
         + "shared sources) to an IFS folder the spec allows (uploadFolders), or with extract: true unpack an archive "
-        + "there (a deploy bundle of SQL and scripts). Text files are tagged UTF-8, others are copied as they are. First call without confirm and show "
+        + "there (a deploy bundle of SQL and scripts). Text files (sources, SQL, scripts, C/C++/Rust, .exp, .toml, Makefile, ...) are tagged UTF-8, others are copied as they are; scripts PASE reads go with LF line ends (eol). First call without confirm and show "
         + "the user the file, its size and SHA-256 and what it replaces; call again with confirm: true only if they agree. "
         + "Confirmed uploads are logged in .mc/uploads.log.",
         uploadSchema));
@@ -839,6 +843,37 @@ public class McpServer {
         + "after the download. Returns bytes, SHA-256 and the local path. Over SSH it uses the open connection (no new "
         + "sign-on). Reads only on the IBM i, besides that copy.",
         downloadSchema));
+
+    ObjectNode readSchema = mapper.createObjectNode();
+    readSchema.put("type", "object");
+    ObjectNode readProps = readSchema.putObject("properties");
+    readProps.putObject("path").put("type", "string").put("description", "Absolute path of an IFS stream file, e.g. "
+        + "/home/USER1/app/build.log or /home/USER1/app/include/app.h");
+    readProps.putObject("startLine").put("type", "integer").put("description", "First line, from 1 (default 1)");
+    readProps.putObject("maxLines").put("type", "integer").put("description", "Lines to return (default " + IfsFiles.LINES
+        + ", up to " + IfsFiles.MAX_LINES + "; " + IfsFiles.MAX_CHARS / 1024 + " KB of text at most: next says where to go on)");
+    readProps.putObject("tail").put("type", "integer").put("description", "Instead of startLine: the last lines, e.g. 50 "
+        + "for the end of a log");
+    readSchema.putArray("required").add("path");
+    tools.add(tool("ifs_read",
+        "Read lines of an IFS stream file as text, in one string: a log, a header, a script, the output a PASE command "
+        + "redirected. The bytes are taken as UTF-8 when they are valid UTF-8, whatever CCSID the file is tagged with (a "
+        + "PASE > redirect writes UTF-8 into a file tagged EBCDIC), else in the tag's CCSID; decodedAs says which. Files "
+        + "over " + IfsFiles.WINDOW / (1024 * 1024) + " MB: their first part, or their last with tail. Symbolic links are followed (linkTo). Reads only; no "
+        + "sign-on of its own (download_file brings the whole file to the PC).",
+        readSchema));
+    ObjectNode listSchema = mapper.createObjectNode();
+    listSchema.put("type", "object");
+    ObjectNode listProps = listSchema.putObject("properties");
+    listProps.putObject("path").put("type", "string").put("description", "Absolute path of an IFS folder (or of one file: "
+        + "then that file alone)");
+    listProps.putObject("limit").put("type", "integer").put("description", "Entries to return (default " + IfsFiles.ENTRIES
+        + ", up to " + IfsFiles.MAX_ENTRIES + ")");
+    listSchema.putArray("required").add("path");
+    tools.add(tool("ifs_list",
+        "List an IFS folder, one level: each entry's name, type (file, dir, link), size, CCSID tag, mode (755), owner "
+        + "and when its data changed. Reads only (inventory lists a folder's whole tree, to compare later).",
+        listSchema));
 
     ObjectNode objectSchema = mapper.createObjectNode();
     objectSchema.put("type", "object");
@@ -894,7 +929,10 @@ public class McpServer {
         + "nothing else about its effects is checked. First call without confirm and show the user the command; call "
         + "again with confirm: true only if they agree. Returns success and the job's messages; a failure also error (why, "
         + "in one line: the escape message, its diagnostics and, for CRTSQLCI and the other SQL precompilers, the messages "
-        + "of the listing they spool, also in listing). Logged in .mc/commands.log.",
+        + "of the listing they spool, also in listing). QSH / STRQSH: what the Qshell command prints (stdout and stderr: "
+        + "a compiler's, a linker's) comes back in output (its last " + QshOutput.LINES + " lines; outputLines says how many "
+        + "there were) with exitStatus (or signal / exception), instead of a QPRINT spool; success is the CL command's, exitStatus "
+        + "the Qshell command's. Logged in .mc/commands.log.",
         runSchema));
 
     tools.add(tool("import_source",
@@ -1280,6 +1318,8 @@ public class McpServer {
         case "spool":         return spool(args);
         case "upload_file":   return uploadFile(args);
         case "download_file": return downloadFile(args);
+        case "ifs_read":      return ifsRead(args);
+        case "ifs_list":      return ifsList(args);
         case "download_object": return downloadObject(args);
         case "run_command":   return runCommand(args);
         default:       return toolResult("Unknown tool: " + name, true);
@@ -2315,6 +2355,28 @@ public class McpServer {
     return hint.toString();
   }
 
+  /* ifs_read: MC on the IBM i reads the file itself, elsewhere through SQL; what it is from SQL either way */
+  private ObjectNode ifsRead(JsonNode args) throws Exception {
+    try {
+      IfsFiles.path(args);  // refused before connecting
+      connect();
+      return toolResult(pretty.writeValueAsString(IfsFiles.read(connection, args,
+          IBMiDotEnv.isIBMi() ? IfsFiles.LOCAL : IfsFiles.overSql(connection))), false);
+    } catch (IllegalArgumentException e) {
+      return toolResult(e.getMessage(), true);
+    }
+  }
+
+  private ObjectNode ifsList(JsonNode args) throws Exception {
+    try {
+      IfsFiles.path(args);
+      connect();
+      return toolResult(pretty.writeValueAsString(IfsFiles.list(connection, args)), false);
+    } catch (IllegalArgumentException e) {
+      return toolResult(e.getMessage(), true);
+    }
+  }
+
   private ObjectNode findObject(JsonNode args) throws Exception {
     String name = args.path("name").asText("").trim();
     if (name.isEmpty()) return toolResult("Give the object 'name'", true);
@@ -2681,6 +2743,25 @@ public class McpServer {
     progress.stage("running the command");
     progress.jobName = buildJob;
     executor.watch(progress, jobWatch, null);
+    QshOutput qsh = null;  // Qshell: what the command prints comes back in the answer, not in a QPRINT spool
+    if (QshOutput.captures(command)) {
+      try {
+        qsh = QshOutput.start(connection);
+      } catch (SQLException e) {
+        result.put("outputNotCaptured", e.getMessage());
+      }
+    }
+    try {
+      return runConfirmed(command, ignorable, executor, progress, qsh, result);
+    } finally {
+      /* whatever happened: the file goes (through the file system, also when the job was ended), the variable back */
+      if (qsh != null && !qsh.close(connection, ifsDeleter())) connectionGone = true;  // the next call: a new job
+    }
+  }
+
+  /* run_command once confirmed: runs it, then the answer (Qshell's output with it) and the log line */
+  private ObjectNode runConfirmed(String command, List<String> ignorable, CommandExecutor executor, BuildProgress progress,
+      QshOutput qsh, ObjectNode result) throws Exception {
     Timestamp since = executor.getCurrentTime();
     commandRun = progress;  // only now: from here the finally below ends it
     boolean ok = true;
@@ -2723,6 +2804,7 @@ public class McpServer {
         }
       }
     }
+    if (qsh != null) qsh.read(connection, IBMiDotEnv.isIBMi() ? IfsFiles.LOCAL : IfsFiles.overSql(connection), joblog, result);
     ArrayNode messages = result.putArray("messages");
     for (BuildReport.JoblogMessage m : joblog) {
       messages.addObject().put("id", m.id).put("severity", m.severity).put("text", m.text);
@@ -2737,6 +2819,19 @@ public class McpServer {
       logger.warn("Could not log the command: {}", e.getMessage());
     }
     return toolResult(pretty.writeValueAsString(result), !ok && ignored == null);
+  }
+
+  /*
+   * Where a file of MC's is deleted from: MC on the IBM i deletes it itself; elsewhere the job (QshOutput.byJob), and
+   * the host servers' IFS access only when the job is gone, within the sign-ons
+   */
+  private QshOutput.Deleter ifsDeleter() {
+    if (IBMiDotEnv.isIBMi()) return path -> java.nio.file.Files.deleteIfExists(java.nio.file.Paths.get(path));
+    return QshOutput.byJob(connection, path -> {
+      connections.beforeService(HostConnections.Purpose.FILES);
+      IFSFile file = new IFSFile(system, path);
+      if (!file.delete() && file.exists()) throw new java.io.IOException("the IFS access did not delete " + path);
+    });
   }
 
   /* The file is on the PC: MC on the PC uploads (over SSH the proxy does, before this server sees the call) */

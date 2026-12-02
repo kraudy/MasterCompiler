@@ -116,7 +116,7 @@ areas:
         limits: "A row per entry. With one list in lists there is no list column, and the columns are those its entries have (objects: name, type, attribute, owner, created); columns picks them and their order (list among them when several lists are asked). Objects come from OBJECT_STATISTICS: for other columns or another system's library, sql with format. Needs an open project (the file goes under it): open_project first."
       - id: verify-cleanup
         what: check a cleanup, list an IFS folder
-        needs: [verify cleanup, check the cleanup, what is left, list ifs folder, folder contents, ls a folder, files in a folder, verificar limpieza, listar carpeta]
+        needs: [verify cleanup, check the cleanup, what is left, folder tree, every file under a folder, verificar limpieza]
         tool: inventory
         args: [since, library, ifs, offset, limit]
         see: [clean_remote]
@@ -221,6 +221,21 @@ areas:
   - name: Files
     summary: files between this PC and the IBM i
     entries:
+      - id: ifs-read
+        what: read an IFS text file, its first lines or its tail
+        needs: [read ifs file, tail a log, read a log file, head of a file, read a header file, cat a stream file, garbled ccsid, ifs_read_utf8, leer archivo ifs]
+        tool: ifs_read
+        args: [path, startLine, maxLines, tail]
+        example: {path: "/home/USER1/app/build.log", tail: 50}
+        limits: "Lines in one string (64 KB at most; next says where to go on). The bytes are UTF-8 when they are valid UTF-8, whatever the CCSID tag (a PASE redirect writes UTF-8 into a file tagged EBCDIC), else the tag's CCSID. Files over 4 MB: their first 4 MB, or their last with tail."
+      - id: ifs-list
+        what: list an IFS folder with size, CCSID, mode and owner
+        needs: [list ifs folder, folder contents, ls a folder, files in a folder, file permissions, ccsid of a file, file size, listar carpeta]
+        tool: ifs_list
+        args: [path, limit]
+        example: {path: "/home/USER1/app"}
+        see: [inventory]
+        limits: "One level (inventory lists a whole tree, to compare later). Reads only."
       - id: download-file
         what: an IFS file or a source member to this PC
         needs: [download file, ifs file to pc, get a stream file, member to utf-8, copy qtemp member, download to a folder, destination path, descargar archivo]
@@ -239,11 +254,11 @@ areas:
         limits: "One call does DLTF, CRTSAVF, SAVOBJ, the download and DLTF: the save file is MC's own in QTEMP, deleted even when a step fails. objects with eachObject: true: a save file per object (LIB_OBJ.savf, any library) in one call, as --download."
       - id: upload
         what: a file or an archive to an IFS folder
-        needs: [upload file, upload a file outside the project, upload without editing the spec, deploy bundle, zip extract, unzip, untar, tar.gz, unpack an archive, copy to ifs, subir archivo, descomprimir]
+        needs: [upload file, upload a file outside the project, upload without editing the spec, deploy bundle, zip extract, unzip, untar, tar.gz, unpack an archive, copy to ifs, upload several files, crlf line endings, shell script from windows, subir archivo, descomprimir]
         tool: upload_file
-        args: [file, to, extract, confirm]
+        args: [file, to, extract, eol, confirm]
         spec: "uploadFolders: [/home/USER1/app] (where on the IBM i); uploadSources: [/path/on/pc] (folders outside the project files may come from)"
-        limits: "to must be in the spec's uploadFolders, and a file outside the project in its uploadSources: the folders the user agreed to, so there is no per-call folder (it would let a call allow itself any IFS folder). Ask the user, then add the line to build.yaml (or mc-base.yaml); it is read at each call, no restart. When it was only for this task, take it out again afterwards and say so (git diff shows it)."
+        limits: "Several files in one preview and one confirm: an archive with extract. Scripts PASE reads (.sh, .awk, .exp, Makefile, ...) go with LF line ends unless eol: keep; text files (C, C++, Rust, .toml too) are tagged UTF-8. to must be in the spec's uploadFolders, and a file outside the project in its uploadSources: the folders the user agreed to, so there is no per-call folder (it would let a call allow itself any IFS folder). Ask the user, then add the line to build.yaml (or mc-base.yaml); it is read at each call, no restart. When it was only for this task, take it out again afterwards and say so (git diff shows it)."
       - id: restore-object
         what: restore a save file on the IBM i
         needs: [restore objects, rstobj, load save file, restaurar objetos]
@@ -257,9 +272,10 @@ areas:
     entries:
       - id: run-command
         what: one CL command in MC's job, MONMSG-like ignoreErrors
-        needs: [cl command, run cl, monmsg, ignore an expected error, CPF2105, sbmjob, endjob, dltf, ejecutar comando]
+        needs: [cl command, run cl, monmsg, ignore an expected error, CPF2105, sbmjob, endjob, dltf, qsh command output, qshell stdout, pase command, gcc output, exit status, ejecutar comando]
         tool: run_command
         args: [command, ignoreErrors, confirm]
+        limits: "QSH / STRQSH: what the command prints (stdout and stderr) comes back in output, its last 200 lines, with exitStatus, not in a QPRINT spool. It runs in MC's job, as one CL command: there is no separate PASE shell tool."
         example: {command: "DLTF FILE(MYLIB/WORK)", ignoreErrors: ["CPF2105"]}
       - id: call-program
         what: run a program with parameters; rows it changed
