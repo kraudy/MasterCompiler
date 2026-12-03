@@ -72,8 +72,9 @@ public class McpServer {
   private PrintStream protocolOut;
   private volatile RpcChannel channel;  // the client being served: answers go to it
 
-  private AS400 system;
-  private Connection connection;
+  /* volatile: another call's thread reads them while a run_command's thread holds the lane (ifs_read meanwhile) */
+  private volatile AS400 system;
+  private volatile Connection connection;
   private Timestamp lastJoblog;
   private final HostConnections connections;  // every connection to the IBM i: status shows them
   /* sql, checkRows and the job monitor: one connection, its library list changed in place (unless routed to the build one) */
@@ -132,6 +133,9 @@ public class McpServer {
   /* The system property naming MC's own folder on the IBM i (<home>/mc), which inventories leave out */
   static final String OWN_FOLDER = "mc.own";
   static final int DEFAULT_BUILD_WAIT = 20;
+  static final int DEFAULT_COMMAND_WAIT = 60;  // a run_command still running then answers running, and goes on
+  /* Read on the read-only connection while a build or run_command holds the build job (unless it is the same one) */
+  static final Set<String> IFS_READS = new HashSet<String>(Arrays.asList("ifs_read", "ifs_list"));
   static final int MAX_WAIT = 120;
   private final java.util.concurrent.ExecutorService workers = java.util.concurrent.Executors.newCachedThreadPool(r -> {
     Thread t = new Thread(r, "mc-call");
@@ -144,6 +148,9 @@ public class McpServer {
   private volatile long laneSince;
   private volatile BuildProgress lastBuild;
   private volatile BuildProgress commandRun;  // the last run_command: whats_running shows it, cancel stops it
+  private volatile BuildProgress startingCommand;  // the one startCommand hands to runCommand on its thread
+  private boolean orphansChecked;
+  private volatile ArrayNode orphanedJobs;  // OrphanJobs: what an ended MC left running, said by status
   private volatile boolean objectsChanged;  // a build ran since the last call_program: its job may hold old activations
   private final Set<String> shownWarnings = java.util.concurrent.ConcurrentHashMap.newKeySet();  // source warnings already answered
   private final java.util.Map<String, BuildProgress> builds = java.util.Collections.synchronizedMap(
@@ -809,6 +816,9 @@ public class McpServer {
         + ".tgz; its files and folders go into 'to' (only files and folders, names inside the archive, up to "
         + FileUpload.MAX_ENTRIES + " entries and 512 MB unpacked), each written as a single upload is. Not with 'name'. "
         + "Several files in one preview and one confirm: put them in an archive and extract it");
+    uploadProps.putObject("clean").put("type", "boolean").put("description", "With extract: true, delete the files under "
+        + "'to' the archive does not have (old content-hashed bundles: main-1A2B.js), once every file of the archive is "
+        + "in place; the preview lists them in wouldDelete. Not with a folder of more than " + FileUpload.MAX_ENTRIES + " files");
     uploadProps.putObject("eol").put("type", "string").put("description", "Line ends of text files: lf (CRLF taken out), "
         + "keep (as they are). By default the scripts PASE reads line by line (.sh, .bash, .ksh, .awk, .exp, .mk, "
         + "Makefile) go with LF, where a \\r would be part of the line (a file edited on Windows), and the rest as they are");
@@ -920,6 +930,16 @@ public class McpServer {
         + "expected, like MONMSG: when every escape message it ended with is one of them it succeeds (ignored, "
         + "ignoredError), e.g. [\"CPF2105\"] for DLTF of a file that may not be there. Never a cancel")
         .putObject("items").put("type", "string");
+    runProps.putObject("pase").put("type", "boolean").put("description", "true: command is a PASE shell line (e.g. "
+        + "cd /home/USER1/app && gzip -dc app.tar.gz | tar xf -), run by " + QshOutput.PASE_SHELL + " -c in MC's job "
+        + "through QSH, so its pipes are PASE pipes (Qshell's between PASE programs can hang); output and exitStatus as "
+        + "for QSH. No CL quoting needed");
+    runProps.putObject("timeout").put("type", "integer").put("description", "Seconds the command may run (default: no "
+        + "limit). Past it the job is looked at (status, call stack, locks, joblog: timedOut) and the command stopped "
+        + "(cancel, then ENDJOB if it does not end), as a hook's timeout");
+    runProps.putObject("wait").put("type", "integer").put("description", "Seconds to wait for the answer (default "
+        + DEFAULT_COMMAND_WAIT + ", up to " + MAX_WAIT + "). Still running then: the answer says so with a buildId, the "
+        + "command goes on; build_status with it brings the answer, whats_running shows the job, cancel stops it");
     runSchema.putArray("required").add("command");
     tools.add(tool("run_command",
         "Run one CL command in MasterCompiler's IBM i job (the build job: this user, the spec's library list), e.g. to "
@@ -929,7 +949,9 @@ public class McpServer {
         + "nothing else about its effects is checked. First call without confirm and show the user the command; call "
         + "again with confirm: true only if they agree. Returns success and the job's messages; a failure also error (why, "
         + "in one line: the escape message, its diagnostics and, for CRTSQLCI and the other SQL precompilers, the messages "
-        + "of the listing they spool, also in listing). QSH / STRQSH: what the Qshell command prints (stdout and stderr: "
+        + "of the listing they spool, also in listing). It runs on a thread of its own: past wait seconds the answer is "
+        + "running with a buildId (build_status brings the end), and the other tools that use the build job answer busy "
+        + "at once instead of waiting (ifs_read and ifs_list still answer). QSH / STRQSH: what the Qshell command prints (stdout and stderr: "
         + "a compiler's, a linker's) comes back in output (its last " + QshOutput.LINES + " lines; outputLines says how many "
         + "there were) with exitStatus (or signal / exception), instead of a QPRINT spool; success is the CL command's, exitStatus "
         + "the Qshell command's. Logged in .mc/commands.log.",
@@ -1227,6 +1249,9 @@ public class McpServer {
         case "whats_running": return whatsRunning();
         case "cancel":        return cancel(args);
         case "build":         return startBuild(args);
+        case "run_command":
+          if (args.path("confirm").asBoolean(false)) return startCommand(args);
+          break;
         default:              break;
       }
     } catch (Exception e) {
@@ -1235,8 +1260,9 @@ public class McpServer {
     }
     /* A read for a read-only connection (sql, find_object, find_source with 'connection') does not touch the build
        job: answered during a build too. copy_rows and compare also use the build job: they wait for it */
-    BuildProgress running = lastBuild;
-    if (running != null && running.isRunning() && READS_ELSEWHERE.contains(name) && !args.path("connection").asText("").trim().isEmpty()
+    BuildProgress running = busyWork();
+    if (running != null && canReadAside(name)) return ifsAside(name, args);
+    if (running != null && READS_ELSEWHERE.contains(name) && !args.path("connection").asText("").trim().isEmpty()
         && router() != null) {
       try {
         ObjectNode ready = args.isObject() ? (ObjectNode) args : mapper.createObjectNode();
@@ -1252,7 +1278,7 @@ public class McpServer {
     }
     /* The build connection: one call at a time, none while a build runs */
     String busy = enterLane(name);
-    if (busy != null) return toolResult(busy, true);
+    if (busy != null) return canReadAside(name) ? ifsAside(name, args) : toolResult(busy, true);  // it became busy meanwhile
     try {
       return callInLane(name, args);
     } finally {
@@ -1261,14 +1287,38 @@ public class McpServer {
     }
   }
 
-  /* Waits its turn on the build connection; a message instead while a build runs */
+  /* ifs_read / ifs_list while the build job is busy: on the read-only connection, when it is its own and MC is connected */
+  private boolean canReadAside(String name) {
+    return IFS_READS.contains(name) && !connections.onBuild(HostConnections.Purpose.READ_ONLY) && system != null;
+  }
+
+  private ObjectNode ifsAside(String name, JsonNode args) {
+    try {  // reading a log while the job is busy
+      IfsFiles.path(args);
+      if (signOn != null) SignOnGuard.check(signOn);
+      return read.with(c -> ifsTool(name, args, c));  // held until it ends: open_project's close waits for it
+    } catch (Exception e) {
+      logger.error("Tool failed: " + name, e);
+      return toolResult(e instanceof IllegalArgumentException || e instanceof SignOnGuard.Blocked ? e.getMessage() : e.toString(), true);
+    }
+  }
+
+  /* What holds the build job now: a running build, else a running run_command; null when neither */
+  private BuildProgress busyWork() {
+    BuildProgress build = lastBuild;
+    if (build != null && build.isRunning()) return build;
+    BuildProgress command = commandRun;
+    return command != null && command.isRunning() ? command : null;
+  }
+
+  /* Waits its turn on the build connection; a message instead while a build or a run_command holds it */
   private String enterLane(String name) throws InterruptedException {
     while (true) {
-      BuildProgress running = lastBuild;
-      if (running != null && running.isRunning()) return busyMessage(running);
+      BuildProgress running = busyWork();
+      if (running != null) return busyMessage(running);
       if (lane.tryAcquire(250, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-        running = lastBuild;
-        if (running != null && running.isRunning()) {
+        running = busyWork();
+        if (running != null) {
           lane.release();
           return busyMessage(running);
         }
@@ -1279,7 +1329,13 @@ public class McpServer {
     }
   }
 
-  private static String busyMessage(BuildProgress running) {
+  static String busyMessage(BuildProgress running) {
+    if (running.tool != null) {
+      return "run_command " + running.id + " has held the build job for " + (System.currentTimeMillis() - running.started) / 1000
+          + " s (" + (running.command != null ? running.command : running.stage) + "): this tool uses the build job. Follow it "
+          + "with build_status (buildId " + running.id + "), see what the job does with whats_running, or stop it with cancel"
+          + " after the user agreed. ifs_read and ifs_list still answer.";
+    }
     return "Build " + running.id + " is running (" + running.stage + (running.target != null ? ", " + running.target : "")
         + "): this tool uses the build job and waits for it to end. Follow it with build_status, see what the job does "
         + "with whats_running, or stop it with cancel.";
@@ -1447,6 +1503,69 @@ public class McpServer {
     return Math.max(0, Math.min(wait, MAX_WAIT));
   }
 
+  /* run_command confirmed: on a thread of its own holding the lane, as a build; waits up to 'wait' seconds for it */
+  private ObjectNode startCommand(JsonNode args) throws Exception {
+    String refused = commandRefusal(args);  // wrong arguments: refused before any connection
+    if (refused != null) return toolResult(refused, true);
+    String busy = enterLane("run_command");
+    if (busy != null) return toolResult(busy, true);
+    try {
+      if (signOn != null) SignOnGuard.check(signOn);  // no sign-on after a rejection
+      connect();  // before it shows as running: what reads meanwhile (ifs_read) finds the connection there
+    } catch (Exception e) {
+      lane.release();
+      logger.error("Tool failed: run_command", e);
+      if (signOn != null && !(e instanceof SignOnGuard.Blocked) && SignOnGuard.failed(signOn, e)) disconnect();
+      return toolResult(e instanceof CompilerException ? ((CompilerException) e).getFullContext() : e.getMessage(), true);
+    }
+    BuildProgress progress = BuildProgress.command("c" + Long.toString(System.currentTimeMillis() % 100_000_000L, 36));
+    builds.put(progress.id, progress);  // build_status follows it by its id
+    commandRun = progress;
+    laneCall = "run_command " + progress.id;
+    laneSince = System.currentTimeMillis();
+    Thread thread = new Thread(() -> {
+      try {
+        startingCommand = progress;
+        ObjectNode result = callInLane("run_command", args);
+        boolean failed = result.path("isError").asBoolean(false);
+        progress.result = followed(result, progress, failed);  // before finish: a waiting call reads it once the state changes
+        progress.finish(!failed ? BuildProgress.SUCCEEDED : progress.cancelRequested ? BuildProgress.CANCELLED : BuildProgress.FAILED, null, null);
+      } catch (Throwable e) {
+        logger.error("run_command " + progress.id + " failed", e);
+        progress.finish(progress.cancelRequested ? BuildProgress.CANCELLED : BuildProgress.FAILED, null, e.toString());
+      } finally {
+        startingCommand = null;
+        if (progress.jobEnded) connectionGone = true;
+        laneCall = null;
+        lane.release();
+      }
+    }, "mc-command-" + progress.id);
+    thread.setDaemon(true);
+    thread.start();
+    return awaitBuild(progress, seconds(args, DEFAULT_COMMAND_WAIT));
+  }
+
+  /*
+   * A run_command's answer with its buildId: the SSH proxy, which saw it running, sees it end
+   */
+  private ObjectNode followed(ObjectNode result, BuildProgress progress, boolean failed) throws Exception {
+    String text = result.path("content").path(0).path("text").asText("");
+    ObjectNode answer;
+    try {
+      JsonNode parsed = mapper.readTree(text);
+      answer = parsed.isObject() ? (ObjectNode) parsed : null;
+    } catch (Exception notJson) {
+      answer = null;
+    }
+    if (answer == null) {  // a refusal's text keeps its error kind; _meta says which job ended, for the SSH proxy
+      result.with("_meta").put("buildId", progress.id).put("state", failed ? BuildProgress.FAILED : BuildProgress.SUCCEEDED);
+      return result;
+    }
+    ObjectNode ended = mapper.createObjectNode().put("buildId", progress.id).put("tool", BuildProgress.COMMAND);
+    ended.setAll(answer);
+    return toolResult(pretty.writeValueAsString(ended), failed);
+  }
+
   /* The report when it ended within 'wait' seconds; else where it is now */
   private ObjectNode awaitBuild(BuildProgress build, int wait) throws Exception {
     long until = System.currentTimeMillis() + wait * 1000L;
@@ -1460,6 +1579,12 @@ public class McpServer {
     ObjectNode now = build.toJson();
     JobWatch watch = jobWatch;
     if (watch != null && build.jobName != null) now.set("joblogTail", watch.joblogTail(build.jobName, 8));
+    if (build.tool != null) {
+      now.put("next", "Still running in MC's job. Tell the user what runs now (command, forSeconds), then call build_status "
+          + "with this buildId for its answer (wait up to " + MAX_WAIT + " s per call). If forSeconds keeps growing and the "
+          + "joblog does not move, look with whats_running; stop it with cancel only after the user agreed.");
+      return toolResult(pretty.writeValueAsString(now), false);
+    }
     now.put("next", "Still running on the IBM i. Tell the user what runs now (stage, target, command, forSeconds), then call "
         + "build_status with this buildId (wait up to " + MAX_WAIT + " s per call). If forSeconds keeps growing and the "
         + "joblog does not move, look with whats_running; stop it with cancel only after the user agreed.");
@@ -2289,7 +2414,9 @@ public class McpServer {
       ObjectNode result = queryTools(readOnlyMode ? readLibs : null).query(reader, statement, args.path("maxRows").asInt(0), args.path("maxColumns").asInt(0));
       return toolResult(pretty.writeValueAsString(result), false);
     } catch (java.sql.SQLException e) {
-      String hint = "42703".equals(e.getSQLState()) ? columnsHint(reader, statement) : "";
+      String hint = "42703".equals(e.getSQLState()) ? columnsHint(reader, statement)  // a column the tables do not have
+          : "4274K".equals(e.getSQLState()) ? SqlTools.routineParameters(reader, statement)  // a named argument a routine does not have
+          : "";
       for (Map.Entry<Pattern, String> route : SQL_ROUTES.entrySet()) {
         if (route.getKey().matcher(statement).find() && String.valueOf(e.getMessage()).toUpperCase().contains("QTEMP")) {
           hint += route.getValue();
@@ -2357,21 +2484,29 @@ public class McpServer {
 
   /* ifs_read: MC on the IBM i reads the file itself, elsewhere through SQL; what it is from SQL either way */
   private ObjectNode ifsRead(JsonNode args) throws Exception {
-    try {
-      IfsFiles.path(args);  // refused before connecting
-      connect();
-      return toolResult(pretty.writeValueAsString(IfsFiles.read(connection, args,
-          IBMiDotEnv.isIBMi() ? IfsFiles.LOCAL : IfsFiles.overSql(connection))), false);
-    } catch (IllegalArgumentException e) {
-      return toolResult(e.getMessage(), true);
-    }
+    return ifsOnBuildJob("ifs_read", args);
   }
 
   private ObjectNode ifsList(JsonNode args) throws Exception {
+    return ifsOnBuildJob("ifs_list", args);
+  }
+
+  private ObjectNode ifsOnBuildJob(String name, JsonNode args) throws Exception {
     try {
-      IfsFiles.path(args);
-      connect();
-      return toolResult(pretty.writeValueAsString(IfsFiles.list(connection, args)), false);
+      IfsFiles.path(args);  // refused before connecting
+    } catch (IllegalArgumentException e) {
+      return toolResult(e.getMessage(), true);
+    }
+    connect();
+    return ifsTool(name, args, connection);
+  }
+
+  /* ifs_read / ifs_list on a connection: the build job's, or the read-only one while that job is busy */
+  private ObjectNode ifsTool(String name, JsonNode args, Connection on) throws Exception {
+    try {
+      ObjectNode answer = name.equals("ifs_list") ? IfsFiles.list(on, args)
+          : IfsFiles.read(on, args, IBMiDotEnv.isIBMi() ? IfsFiles.LOCAL : IfsFiles.overSql(on));
+      return toolResult(pretty.writeValueAsString(answer), false);
     } catch (IllegalArgumentException e) {
       return toolResult(e.getMessage(), true);
     }
@@ -2435,6 +2570,11 @@ public class McpServer {
       result.put("libraryListCommand", SqlTools.libraryListCommand(connection));  // the same for another job (screen_open)
       Integer screens = screenCcsid();
       if (screens != null) result.put("screenCcsid", screens);
+      ArrayNode orphans = orphanedJobs;
+      if (orphans != null) {
+        result.set("orphanedJobs", orphans);
+        result.put("orphanedJobsNote", OrphanJobs.NOTE);
+      }
     } catch (Exception e) {
       result.put("state", "failed");
       result.put("error", e.getMessage());
@@ -2684,21 +2824,36 @@ public class McpServer {
   }
 
   /* run_command: one CL command in the build job, after a preview the user agreed to; logged in .mc/commands.log */
-  private ObjectNode runCommand(JsonNode args) throws Exception {
+  /* What run_command refuses from its arguments alone (no connection needed); null when they are right */
+  static String commandRefusal(JsonNode args) {
     String command = args.path("command").asText("").trim();
-    if (command.isEmpty()) return toolResult("Give the CL 'command', e.g. SBMJOB CMD(CALL PGM(PGM1)) JOB(JOB1)", true);
+    if (command.isEmpty()) return "Give the CL 'command', e.g. SBMJOB CMD(CALL PGM(PGM1)) JOB(JOB1)";
+    if (args.path("pase").asBoolean(false)) command = QshOutput.pase(command);
     if (command.contains("\n") || command.contains("\r") || command.length() > 5000) {
-      return toolResult("'command' is one CL command on one line (up to 5000 characters)", true);
+      return "'command' is one CL command on one line (up to 5000 characters)";
     }
-    List<String> ignorable;  // ignoreErrors: escape messages that end it as expected (DLTF of a file not there: CPF2105)
+    if (args.path("timeout").asInt(0) < 0) return "timeout is a number of seconds (0: none)";
+    if (args.has("ignoreErrors") && !args.get("ignoreErrors").isArray()) return "ignoreErrors is a list of message ids, e.g. [\"CPF2105\"]";
     try {
-      if (args.has("ignoreErrors") && !args.get("ignoreErrors").isArray()) throw new IllegalArgumentException("ignoreErrors is a list of message ids, e.g. [\"CPF2105\"]");
       List<String> given = new ArrayList<String>();
       for (JsonNode id : args.path("ignoreErrors")) given.add(id.asText(""));
-      ignorable = CommandExecutor.messageIds(given, "ignoreErrors");
+      CommandExecutor.messageIds(given, "ignoreErrors");
     } catch (IllegalArgumentException e) {
-      return toolResult(e.getMessage(), true);
+      return e.getMessage();
     }
+    return null;
+  }
+
+  private ObjectNode runCommand(JsonNode args) throws Exception {
+    String wrong = commandRefusal(args);
+    if (wrong != null) return toolResult(wrong, true);
+    String command = args.path("command").asText("").trim();
+    if (args.path("pase").asBoolean(false)) command = QshOutput.pase(command);  // a PASE shell line, run by sh in MC's job
+    int timeout = args.path("timeout").asInt(0);
+    List<String> given = new ArrayList<String>();
+    for (JsonNode id : args.path("ignoreErrors")) given.add(id.asText(""));
+    /* ignoreErrors: escape messages that end it as expected (DLTF of a file not there: CPF2105); checked above */
+    List<String> ignorable = CommandExecutor.messageIds(given, "ignoreErrors");
     String upper = command.toUpperCase(java.util.Locale.ROOT);
     boolean display = ReadOnlyCommands.isOne(command);  // reads only: protectedLibs may be named
     if (display) {
@@ -2723,6 +2878,8 @@ public class McpServer {
     result.put("user", system.getUserId());
     result.put("currentLibrary", currentLibrary());
     if (!ignorable.isEmpty()) result.set("ignoreErrors", mapper.valueToTree(ignorable));
+    if (timeout > 0) result.put("timeout", timeout + " s: then the job is looked at and the command stopped (cancel, then ENDJOB)");
+    if (QshOutput.qshellPipe(command)) result.put("warning", QshOutput.PIPE_WARNING);
     if (display) {
       result.put("readsOnly", ReadOnlyCommands.name(command) + " only displays: it may name protectedLibs libraries. Its "
           + "output is a spooled file (OUTPUT(*PRINT): read it with spool) or the outfile it names in the current library "
@@ -2739,7 +2896,7 @@ public class McpServer {
     CommandExecutor executor = new CommandExecutor(connection, parser.isDebug(), parser.isVerbose(), false)
         .ignoreMessages(ProtectedLibs.list(specSettingsFile(), "ignoreMessages"));
     /* Followed like a build's command: whats_running shows it, cancel stops it (a CALL that hangs, a MSGW) */
-    BuildProgress progress = new BuildProgress(BuildProgress.COMMAND);
+    BuildProgress progress = startingCommand != null ? startingCommand : BuildProgress.command("c" + System.currentTimeMillis());
     progress.stage("running the command");
     progress.jobName = buildJob;
     executor.watch(progress, jobWatch, null);
@@ -2752,7 +2909,7 @@ public class McpServer {
       }
     }
     try {
-      return runConfirmed(command, ignorable, executor, progress, qsh, result);
+      return runConfirmed(command, ignorable, timeout, executor, progress, qsh, result);
     } finally {
       /* whatever happened: the file goes (through the file system, also when the job was ended), the variable back */
       if (qsh != null && !qsh.close(connection, ifsDeleter())) connectionGone = true;  // the next call: a new job
@@ -2760,21 +2917,21 @@ public class McpServer {
   }
 
   /* run_command once confirmed: runs it, then the answer (Qshell's output with it) and the log line */
-  private ObjectNode runConfirmed(String command, List<String> ignorable, CommandExecutor executor, BuildProgress progress,
-      QshOutput qsh, ObjectNode result) throws Exception {
+  private ObjectNode runConfirmed(String command, List<String> ignorable, int timeout, CommandExecutor executor,
+      BuildProgress progress, QshOutput qsh, ObjectNode result) throws Exception {
     Timestamp since = executor.getCurrentTime();
-    commandRun = progress;  // only now: from here the finally below ends it
+    commandRun = progress;
     boolean ok = true;
     List<String> ignored = null;  // the escape messages of a failure ignoreErrors accepts
     String failure = null;  // the failed call's own text, when the joblog has no message that says why
     try {
-      executor.executeCommand(command.replace("'", "''"), since);  // inside QCMDEXC('...'): quotes doubled
+      executor.executeCommand(command.replace("'", "''"), since, timeout);  // inside QCMDEXC('...'): quotes doubled
     } catch (CompilerException e) {
       ok = false;
       failure = e.getCause() != null && e.getCause().getMessage() != null ? e.getCause().getMessage() : e.getMessage();
       if (progress.cancelRequested) result.put("cancelled", progress.cancelSteps);
       /* ended by escape messages that are all expected; never a cancel, nor a job whose joblog is gone */
-      if (!ignorable.isEmpty() && !progress.cancelRequested && !progress.jobEnded) {
+      if (!ignorable.isEmpty() && !progress.cancelRequested && !progress.jobEnded && executor.getTimeouts().isEmpty()) {
         try {
           List<String> escapes = executor.escapeMessages(since);
           if (!escapes.isEmpty() && ignorable.containsAll(escapes)) ignored = escapes;
@@ -2782,9 +2939,15 @@ public class McpServer {
           logger.info("No joblog to check ignoreErrors against: {}", lost.getMessage());
         }
       }
-    } finally {
-      /* a command that ended by itself while a cancel was stopping it succeeded */
-      progress.finish(ok || ignored != null ? BuildProgress.SUCCEEDED : progress.cancelRequested ? BuildProgress.CANCELLED : BuildProgress.FAILED, null, null);
+    }
+    if (!executor.getTimeouts().isEmpty()) result.set("timedOut", mapper.valueToTree(executor.getTimeouts().get(0)));
+    if (progress.jobEnded) {  // ENDJOB ended it (a timeout, a cancel): no joblog to read, the next call gets a new job
+      connectionGone = true;
+      result.put("success", false);
+      result.put("error", "The job was ended " + (result.has("timedOut") ? "after the timeout: " + executor.getTimeouts().get(0).stopped
+          : "by the cancel: " + progress.cancelSteps));
+      logCommand(command, "ended");
+      return toolResult(pretty.writeValueAsString(result), true);
     }
     result.put("success", ok || ignored != null);
     List<BuildReport.JoblogMessage> joblog = executor.getJoblogMessages(since);
@@ -2809,16 +2972,21 @@ public class McpServer {
     for (BuildReport.JoblogMessage m : joblog) {
       messages.addObject().put("id", m.id).put("severity", m.severity).put("text", m.text);
     }
+    logCommand(command, ok ? "ok" : ignored != null ? "ignored " + String.join(" ", ignored) : "failed");
+    return toolResult(pretty.writeValueAsString(result), !ok && ignored == null);
+  }
+
+  /* .mc/commands.log: every confirmed command and how it ended */
+  private void logCommand(String command, String outcome) {
     try {
       File log = new File(projectDir(), ".mc/commands.log");
       log.getParentFile().mkdirs();
       java.nio.file.Files.write(log.toPath(), (java.time.OffsetDateTime.now().withNano(0) + " " + system.getUserId() + " "
-          + (ok ? "ok" : ignored != null ? "ignored " + String.join(" ", ignored) : "failed") + ": " + command + System.lineSeparator()).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+          + outcome + ": " + command + System.lineSeparator()).getBytes(java.nio.charset.StandardCharsets.UTF_8),
           java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
     } catch (Exception e) {
       logger.warn("Could not log the command: {}", e.getMessage());
     }
-    return toolResult(pretty.writeValueAsString(result), !ok && ignored == null);
   }
 
   /*
@@ -3267,6 +3435,10 @@ public class McpServer {
     jobWatch = connections.onBuild(HostConnections.Purpose.MONITOR) ? JobWatch.stopOnly(system, connections)
         : JobWatch.shared(system, connections, read::get);
     logger.info("Connected to IBM i as {} (job {})", system.getUserId(), buildJob);
+    /* MC on the IBM i: what an earlier MC that did not end well left running, once per server */
+    if (orphansChecked || connections.jobsFile() == null) return;
+    orphansChecked = true;
+    orphanedJobs = OrphanJobs.find(connection, connections.jobsFile(), system.getUserId(), connections.jobs());
   }
 
   /* One sign-on attempt through SignOnGuard: none after IBM i rejected the password */

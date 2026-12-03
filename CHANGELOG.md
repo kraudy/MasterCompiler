@@ -3,6 +3,32 @@
 What changed in each release, for people updating MasterCompiler (MC) and for agents reading the setup guide.
 Download any release from https://github.com/kraudy/MasterCompiler/releases.
 
+## v0.3.57
+
+- `run_command` runs on a thread of its own, as a build does (wrong arguments are still refused before connecting). Past `wait` seconds (default 60, up to 120) it answers
+  `running` with a `buildId` and goes on: `build_status` with it brings the answer, `whats_running` shows the job and
+  `cancel` stops it. A command that hangs no longer holds the client's call until someone cancels it there.
+- `run_command` takes `timeout` (seconds): past it the job is looked at (`timedOut`: status, call stack, locks,
+  joblog) and the command stopped, cancel then ENDJOB, as a hook's timeout.
+- `run_command` takes `pase: true`: `command` is then a PASE shell line, run by `/QOpenSys/usr/bin/sh -c` through
+  QSH, without CL quoting. Its pipes are PASE pipes; Qshell's own pipes between PASE programs (`gzip -dc ... | tar xf
+  -`) can hang, and the preview of a `QSH` command with `|` says so.
+- While a build or a `run_command` holds the build job, the other tools that use it answer busy at once, saying what
+  holds it and for how long, instead of waiting behind it. `ifs_read` and `ifs_list` still answer then, on the
+  read-only connection (not with `--single-connection`), so a log can be read while the command runs.
+- Over SSH, `status` lists `orphanedJobs`: the database jobs an earlier MC on the IBM i that did not end well (a hung
+  command, a killed server) left serving this user, never this server's, a running session's or one back in its pool,
+  with how to end them. Each MC there now writes its jobs in `~/mc/.mc/<session>.jobs`; one query, only when an ended
+  session's file is there. Nothing is ended without the user. The Qshell and PASE jobs such a command started are not
+  listed: MC's own process on the IBM i is a PASE job too and cannot be told from them; the note says where to look.
+- `upload_file` takes `clean: true` with `extract: true`: the files under `to` the archive does not have (a static
+  site's old content-hashed bundles) are deleted once every file of the archive is in place; the preview lists them
+  in `wouldDelete`. Names are compared as the folder compares them (`/home` does not tell upper from lower case).
+- More files are text, tagged UTF-8: `.css`, `.scss`, `.less`, `.mjs`, `.cjs`, `.jsx`, `.tsx`, `.svg`, `.map`,
+  `.htm`, `.webmanifest`.
+- `sql`: a named argument a routine does not have (SQ20483, SQLSTATE 4274K, e.g. a QSYS2 table function's filter)
+  answers with that routine's parameter names, as SQL0206 answers with the tables' columns.
+
 ## v0.3.56
 
 - `run_command` with `QSH` / `STRQSH`: what the Qshell command prints (stdout and stderr: `gcc`, `ld`, `make`) comes

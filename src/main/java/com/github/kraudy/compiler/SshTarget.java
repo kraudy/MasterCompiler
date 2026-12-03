@@ -434,6 +434,30 @@ public final class SshTarget implements AutoCloseable {
     }
   }
 
+  /*
+   * The regular files under dir, relative to it, one SFTP listing per folder: symbolic links neither followed nor
+   * listed, names as they are (a newline in one is one name); stops once it has max. A failure is an error, never a
+   * partial list.
+   */
+  @SuppressWarnings("unchecked")
+  public synchronized List<String> regularFiles(String dir, int max) throws Exception {
+    List<String> files = new java.util.ArrayList<String>();
+    java.util.Deque<String> folders = new java.util.ArrayDeque<String>();
+    folders.add("");
+    while (!folders.isEmpty() && files.size() < max) {
+      String prefix = folders.poll();
+      for (ChannelSftp.LsEntry entry : (Vector<ChannelSftp.LsEntry>) sftp().ls(prefix.isEmpty() ? dir : dir + "/" + prefix)) {
+        String name = entry.getFilename();
+        SftpATTRS attrs = entry.getAttrs();
+        if (name.equals(".") || name.equals("..") || attrs.isLink()) continue;
+        String path = prefix.isEmpty() ? name : prefix + "/" + name;
+        if (attrs.isDir()) folders.add(path);
+        else if (attrs.isReg() && files.size() < max) files.add(path);
+      }
+    }
+    return files;
+  }
+
   /* Tag stream files as UTF-8 so the compilers read them right (SFTP leaves the default CCSID) */
   public void setUtf8(List<String> remotePaths) throws Exception {
     for (int i = 0; i < remotePaths.size(); i += 50) {

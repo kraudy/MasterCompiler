@@ -3,6 +3,8 @@ package com.github.kraudy.compiler;
 import java.sql.Connection;
 import java.util.EnumMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.LinkedHashSet;
 import java.util.concurrent.Callable;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -125,6 +127,7 @@ final class HostConnections {
     logger.info("IBM i {} connection {}{}: {}", purpose.label(), e.opens > 1 ? "reopened" : "opened",
         job != null ? " (job " + job + ")" : "", why);
     writeTally();
+    if (tally != null && job != null && jobs.add(job)) OrphanJobs.write(jobsFile(), jobs);
   }
 
   /*
@@ -132,6 +135,17 @@ final class HostConnections {
    * over the old: never half written), so the server on the PC still has the count after this process ends
    */
   private Path tally;
+  private final Set<String> jobs = new LinkedHashSet<String>();  // this session's, in <session>.jobs (OrphanJobs)
+
+  /* This session's jobs so far */
+  synchronized Set<String> jobs() {
+    return new LinkedHashSet<String>(jobs);
+  }
+
+  /* <session>.jobs beside the sign-on count; null when MC was not started by an SSH MCP server */
+  Path jobsFile() {
+    return tally == null ? null : OrphanJobs.jobsFile(tally);
+  }
 
   synchronized void tallyTo(String path) {
     if (path == null || path.trim().isEmpty()) return;

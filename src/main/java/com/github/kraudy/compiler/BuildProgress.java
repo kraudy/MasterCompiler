@@ -17,12 +17,13 @@ final class BuildProgress {
   static final String SUCCEEDED = "succeeded";
   static final String FAILED = "failed";
   static final String CANCELLED = "cancelled";
-  /* The id of a run_command's progress: whats_running shows it and cancel stops it, but it is not a build */
+  /* A run_command's progress: followed by its id as a build is (build_status, whats_running, cancel) */
   static final String COMMAND = "run_command";
 
   private static final ObjectMapper mapper = new ObjectMapper();
 
   final String id;
+  final String tool;  // null for a build; run_command
   final long started = System.currentTimeMillis();
   volatile String state = RUNNING;
   volatile long finished;
@@ -46,7 +47,17 @@ final class BuildProgress {
   final List<String> stopped = Collections.synchronizedList(new ArrayList<String>());  // timeouts: what ran out of time
 
   BuildProgress(String id) {
+    this(id, null);
+  }
+
+  private BuildProgress(String id, String tool) {
     this.id = id;
+    this.tool = tool;
+  }
+
+  /* A run_command's: its id is followed like a build's (build_status, and the SSH proxy keeps its sources while it runs) */
+  static BuildProgress command(String id) {
+    return new BuildProgress(id, COMMAND);
   }
 
   void stage(String stage) {
@@ -89,7 +100,8 @@ final class BuildProgress {
   /* What it does now, for the agent to tell the user */
   ObjectNode toJson() {
     ObjectNode node = mapper.createObjectNode();
-    node.put(COMMAND.equals(id) ? "tool" : "buildId", id);  // no buildId: the SSH proxy follows builds by it
+    node.put("buildId", id);
+    if (tool != null) node.put("tool", tool);
     node.put("state", state);
     node.put("elapsedSeconds", ((finished > 0 ? finished : System.currentTimeMillis()) - started) / 1000);
     if (!isRunning()) return node;

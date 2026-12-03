@@ -40,7 +40,7 @@ class PaseDeployFeedbackTest {
   Path dir;
 
   /* A connection whose answers come from 'rows' by the statement's text; every QCMDEXC command is kept in 'commands' */
-  private static Connection connection(Function<String, List<Object[]>> rows, List<String> commands) {
+  static Connection connection(Function<String, List<Object[]>> rows, List<String> commands) {
     return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[] { Connection.class }, (c, m, a) -> {
       if (!m.getName().equals("prepareStatement")) return null;
       String sql = (String) a[0];
@@ -58,7 +58,7 @@ class PaseDeployFeedbackTest {
     });
   }
 
-  private static ResultSet results(List<Object[]> rows) {
+  static ResultSet results(List<Object[]> rows) {
     int[] at = { -1 };
     return (ResultSet) Proxy.newProxyInstance(ResultSet.class.getClassLoader(), new Class<?>[] { ResultSet.class }, (r, m, a) -> {
       switch (m.getName()) {
@@ -314,16 +314,24 @@ class PaseDeployFeedbackTest {
     final Map<String, byte[]> files = new LinkedHashMap<String, byte[]>();
     final Set<String> folders = new HashSet<String>();
     final List<String> utf8 = new ArrayList<String>();
+    final Map<String, String> links = new HashMap<String, String>();  // a folder that is a symbolic link -> where it leads
+
+    private String real(String path) {
+      for (Map.Entry<String, String> link : links.entrySet()) {
+        if (path.equals(link.getKey()) || path.startsWith(link.getKey() + "/")) return link.getValue() + path.substring(link.getKey().length());
+      }
+      return path;
+    }
 
     @Override public long[] stat(String path) {
-      byte[] bytes = files.get(path);
+      byte[] bytes = files.get(real(path));
       return bytes == null ? null : new long[] { bytes.length, 0 };
     }
     @Override public boolean isFolder(String path) {
-      return folders.contains(path);
+      return folders.contains(real(path));
     }
     @Override public void put(File local, String path) throws Exception {
-      files.put(path, Files.readAllBytes(local.toPath()));
+      files.put(real(path), Files.readAllBytes(local.toPath()));
     }
     @Override public void mkdirs(String path) {
       for (String p = path; p.length() > 1; p = p.substring(0, p.lastIndexOf('/'))) folders.add(p);
@@ -332,7 +340,17 @@ class PaseDeployFeedbackTest {
       utf8.add(path);
     }
     @Override public String realPath(String path) {
-      return files.containsKey(path) || folders.contains(path) ? path : null;
+      String real = real(path);
+      return files.containsKey(real) || folders.contains(real) ? real : null;
+    }
+    @Override public List<String> files(String folder, int max) {
+      List<String> under = new ArrayList<String>();
+      String root = real(folder);
+      for (String path : files.keySet()) if (path.startsWith(root + "/")) under.add(path.substring(root.length() + 1));
+      return under;
+    }
+    @Override public void delete(List<String> paths) {
+      for (String path : paths) files.remove(real(path));
     }
   }
 

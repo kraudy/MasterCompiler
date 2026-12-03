@@ -272,6 +272,11 @@ public class CommandExecutor {
     executeCommand(commandString, commandTime, false, "command", 0);
   }
 
+  /* run_command's: past timeoutSeconds (0: none) the job is looked at and the command stopped, as a hook's (getTimeouts) */
+  public void executeCommand(String commandString, Timestamp commandTime, int timeoutSeconds) throws CompilerException {
+    executeCommand(commandString, commandTime, false, "command", timeoutSeconds);
+  }
+
   /* A cancel or ENDJOB happened: nothing more runs on this job */
   private boolean stopped() {
     return progress != null && (progress.cancelRequested || progress.jobEnded);

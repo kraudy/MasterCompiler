@@ -1180,4 +1180,47 @@ final class SqlTools {
       return "unknown";
     }
   }
+
+  /* A routine called with named arguments (NAME => value): its schema (null when not written) and name */
+  private static final Pattern NAMED_CALL = Pattern.compile(
+      "(?:([A-Z$#@][A-Z0-9_$#@]*)\\s*[./]\\s*)?([A-Z$#@][A-Z0-9_$#@]*)\\s*\\(([^()]*=>)", Pattern.CASE_INSENSITIVE);
+  static final int MAX_ROUTINES = 3;
+
+  /*
+   * 4274K (SQ20483, a named argument a routine does not have): the parameter names of the routines the statement calls
+   * with named arguments (LIB1.FUNC1(FILTER1 => ...)), one line each, overloads apart
+   */
+  static String routineParameters(Connection connection, String statement) {
+    StringBuilder hint = new StringBuilder();
+    java.util.Set<String> seen = new java.util.HashSet<String>();
+    Matcher call = NAMED_CALL.matcher(statement);
+    while (call.find() && seen.size() < MAX_ROUTINES) {
+      String schema = call.group(1) != null ? call.group(1).toUpperCase(Locale.ROOT) : null;
+      String routine = call.group(2).toUpperCase(Locale.ROOT);
+      if (!seen.add(schema + "." + routine)) continue;
+      try (PreparedStatement ps = connection.prepareStatement("SELECT R.ROUTINE_SCHEMA, R.SPECIFIC_NAME, P.PARAMETER_NAME, "
+          + "P.ORDINAL_POSITION "
+          + "FROM QSYS2.SYSROUTINES R JOIN QSYS2.SYSPARMS P ON P.SPECIFIC_SCHEMA = R.SPECIFIC_SCHEMA AND P.SPECIFIC_NAME = "
+          + "R.SPECIFIC_NAME WHERE R.ROUTINE_NAME = ?" + (schema != null ? " AND R.ROUTINE_SCHEMA = ?" : "")
+          + " AND P.ROW_TYPE = 'P' ORDER BY R.ROUTINE_SCHEMA, R.SPECIFIC_NAME, P.ORDINAL_POSITION FETCH FIRST 200 ROWS ONLY")) {
+        ps.setString(1, routine);
+        if (schema != null) ps.setString(2, schema);
+        ps.setQueryTimeout(30);
+        Map<String, List<String>> bySpecific = new LinkedHashMap<String, List<String>>();
+        try (ResultSet rs = ps.executeQuery()) {
+          while (rs.next()) {
+            String key = rs.getString(1).trim() + "." + routine + " (" + rs.getString(2).trim() + ")";
+            String name = rs.getString(3);  // a parameter without a name: its position
+            bySpecific.computeIfAbsent(key, k -> new ArrayList<String>()).add(name != null ? name.trim() : "#" + rs.getInt(4));
+          }
+        }
+        for (Map.Entry<String, List<String>> e : bySpecific.entrySet()) {
+          hint.append("\nParameters of ").append(e.getKey()).append(": ").append(String.join(", ", e.getValue()));
+        }
+      } catch (SQLException | RuntimeException e) {
+        /* no hint: the error stands as it is */
+      }
+    }
+    return hint.toString();
+  }
 }

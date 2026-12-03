@@ -176,11 +176,12 @@ areas:
     entries:
       - id: sql
         what: read-only Db2 query; the whole result as csv, json, md or inserts
-        needs: [query a table, select, catalog views, export rows to csv, rows to json, csv without bom, query result to a folder, consultar tabla, sql]
+        needs: [query a table, select, catalog views, export rows to csv, rows to json, csv without bom, query result to a folder, ibm i services, table function parameters, consultar tabla, sql]
         tool: sql
         args: [statement, format, dest, bom, maxRows, set, connection]
         example: {statement: "SELECT * FROM QSYS2.SYSTABLES FETCH FIRST 5 ROWS ONLY"}
         cli: "--sql \"VALUES 1\""
+        limits: "A column the tables do not have (SQL0206) answers with their columns; a named argument a routine does not have (SQ20483, e.g. a QSYS2 table function's filter) with the routine's parameter names: no catalog query needed."
       - id: find-object
         what: which library holds an object, and authority to it
         needs: [find object, which library, library list resolves, authority, buscar objeto]
@@ -254,11 +255,11 @@ areas:
         limits: "One call does DLTF, CRTSAVF, SAVOBJ, the download and DLTF: the save file is MC's own in QTEMP, deleted even when a step fails. objects with eachObject: true: a save file per object (LIB_OBJ.savf, any library) in one call, as --download."
       - id: upload
         what: a file or an archive to an IFS folder
-        needs: [upload file, upload a file outside the project, upload without editing the spec, deploy bundle, zip extract, unzip, untar, tar.gz, unpack an archive, copy to ifs, upload several files, crlf line endings, shell script from windows, subir archivo, descomprimir]
+        needs: [upload file, upload a file outside the project, upload without editing the spec, deploy bundle, zip extract, unzip, untar, tar.gz, unpack an archive, copy to ifs, upload several files, crlf line endings, shell script from windows, deploy a static site, old hashed bundles, delete stale files, subir archivo, descomprimir]
         tool: upload_file
-        args: [file, to, extract, eol, confirm]
+        args: [file, to, extract, clean, eol, confirm]
         spec: "uploadFolders: [/home/USER1/app] (where on the IBM i); uploadSources: [/path/on/pc] (folders outside the project files may come from)"
-        limits: "Several files in one preview and one confirm: an archive with extract. Scripts PASE reads (.sh, .awk, .exp, Makefile, ...) go with LF line ends unless eol: keep; text files (C, C++, Rust, .toml too) are tagged UTF-8. to must be in the spec's uploadFolders, and a file outside the project in its uploadSources: the folders the user agreed to, so there is no per-call folder (it would let a call allow itself any IFS folder). Ask the user, then add the line to build.yaml (or mc-base.yaml); it is read at each call, no restart. When it was only for this task, take it out again afterwards and say so (git diff shows it)."
+        limits: "Several files in one preview and one confirm: an archive with extract; clean: true deletes what the folder has and the archive does not (old content-hashed bundles), once the archive is in place (wouldDelete in the preview). Web files (.css, .svg, .mjs, .map) are text too. Scripts PASE reads (.sh, .awk, .exp, Makefile, ...) go with LF line ends unless eol: keep; text files (C, C++, Rust, .toml too) are tagged UTF-8. to must be in the spec's uploadFolders, and a file outside the project in its uploadSources: the folders the user agreed to, so there is no per-call folder (it would let a call allow itself any IFS folder). Ask the user, then add the line to build.yaml (or mc-base.yaml); it is read at each call, no restart. When it was only for this task, take it out again afterwards and say so (git diff shows it)."
       - id: restore-object
         what: restore a save file on the IBM i
         needs: [restore objects, rstobj, load save file, restaurar objetos]
@@ -272,10 +273,10 @@ areas:
     entries:
       - id: run-command
         what: one CL command in MC's job, MONMSG-like ignoreErrors
-        needs: [cl command, run cl, monmsg, ignore an expected error, CPF2105, sbmjob, endjob, dltf, qsh command output, qshell stdout, pase command, gcc output, exit status, ejecutar comando]
+        needs: [cl command, run cl, monmsg, ignore an expected error, CPF2105, sbmjob, endjob, dltf, qsh command output, qshell stdout, pase command, pase shell, gzip tar pipe, gcc output, exit status, command timeout, hung command, long running command, ejecutar comando]
         tool: run_command
-        args: [command, ignoreErrors, confirm]
-        limits: "QSH / STRQSH: what the command prints (stdout and stderr) comes back in output, its last 200 lines, with exitStatus, not in a QPRINT spool. It runs in MC's job, as one CL command: there is no separate PASE shell tool."
+        args: [command, pase, timeout, wait, ignoreErrors, confirm]
+        limits: "QSH / STRQSH: what the command prints (stdout and stderr) comes back in output, its last 200 lines, with exitStatus, not in a QPRINT spool. pase: true runs a shell line in /QOpenSys/usr/bin/sh (PASE pipes: Qshell's between PASE programs can hang). Past wait seconds (60) it answers running with a buildId and goes on (build_status brings the end); timeout stops it and says what the job was doing. While it runs, other tools that use the build job answer busy at once; ifs_read and ifs_list still answer."
         example: {command: "DLTF FILE(MYLIB/WORK)", ignoreErrors: ["CPF2105"]}
       - id: call-program
         what: run a program with parameters; rows it changed
@@ -336,10 +337,10 @@ areas:
     entries:
       - id: status
         what: version, user, libraries, connections and sign-ons; the spec in use
-        needs: [version, current library, library list, library list of the job, which is the current library, connections, sign ons, which spec is active, active yaml, which build.yaml is used, spec in use, estado, que spec se usa]
+        needs: [version, current library, library list, library list of the job, which is the current library, connections, sign ons, which spec is active, active yaml, which build.yaml is used, spec in use, orphaned jobs, jobs left after a restart, stuck job from an earlier session, estado, que spec se usa]
         tool: status
         see: [plan]
-        limits: "status's spec is what MC builds from: the spec file (--spec, else the project's), or the folder it scans or the TOBi project; plan shows what it builds."
+        limits: "status's spec is what MC builds from: the spec file (--spec, else the project's), or the folder it scans or the TOBi project; plan shows what it builds. Over SSH, orphanedJobs lists the database jobs an earlier MC that did not end well left serving this user (not its Qshell and PASE jobs: this user's active jobs show those); nothing is ended for you: run_command ENDJOB after the user agreed."
       - id: open-project
         what: open or switch the repository
         needs: [open project, switch repository, no project]

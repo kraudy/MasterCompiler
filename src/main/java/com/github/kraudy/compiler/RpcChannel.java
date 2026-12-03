@@ -116,7 +116,7 @@ final class RpcChannel {
     kind("NO_CREDENTIALS", "No IBM i credentials|IBMI_HOSTNAME is not set|IBMI_PASSWORD");
     kind("AUTH_BLOCKED", "rejected the (password|user profile)|same password .{0,80}rejected|CPF22E\\d|CPF1394");
     kind("SSH_LOST", "^Lost MasterCompiler on the IBM i|is not running on the IBM i|^Could not start MasterCompiler on the IBM i");
-    kind("BUILD_BUSY", "^Build \\S+ is running|still running on the IBM i|(is|are) still running");
+    kind("BUILD_BUSY", "^Build \\S+ is running|^run_command \\S+ has held the build job|still running on the IBM i|(is|are) still running");
     kind("CONNECTION_FAILED", "cannot establish the connection|Connection (timed out|refused)|UnknownHost|No route to host");
     kind("PROTECTED_LIB", "protectedLibs|protected librar");
     kind("INQMSGRPY_WAIT", "\\bMSGW\\b|inquiry message|waiting for a reply");
@@ -668,7 +668,8 @@ final class RpcChannel {
         String kind = FAILED_AT.get(target.path("failedAt").asText());
         if (kind != null) return kind;
       }
-      return data.has("buildId") || data.has("targets") ? "BUILD_FAILED" : "TOOL_FAILED";
+      boolean build = data.has("targets") || data.has("buildId") && !data.has("tool");  // a run_command has a buildId too
+      return build ? "BUILD_FAILED" : "TOOL_FAILED";
     }
     for (Map.Entry<String, Pattern> kind : ERROR_KINDS.entrySet()) {
       if (kind.getValue().matcher(text).find()) return kind.getKey();

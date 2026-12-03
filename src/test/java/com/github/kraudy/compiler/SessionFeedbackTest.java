@@ -42,13 +42,13 @@ class SessionFeedbackTest {
     assertEquals(1, connections.totalOpens());
   }
 
-  /* 17. A run_command is followed like a build, but has no buildId: the SSH proxy follows builds by it */
+  /* 17. A run_command is followed like a build: by its buildId (build_status; the SSH proxy keeps its sources while it runs) */
   @Test
-  void runCommandProgressIsNotABuild() {
-    BuildProgress command = new BuildProgress(BuildProgress.COMMAND);
+  void runCommandProgressIsFollowedByItsId() {
+    BuildProgress command = BuildProgress.command("c1");
     command.running("CALL PGM(HANGS)", "command", null, 0);
     ObjectNode json = command.toJson();
-    assertFalse(json.has("buildId"), json.toString());
+    assertEquals("c1", json.path("buildId").asText(), json.toString());
     assertEquals("run_command", json.path("tool").asText());
     assertEquals("CALL PGM(HANGS)", json.path("running").path("command").asText());
   }

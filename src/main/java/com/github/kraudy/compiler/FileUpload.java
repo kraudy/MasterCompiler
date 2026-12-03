@@ -48,6 +48,13 @@ final class FileUpload {
       for (String path : paths) utf8(path);
     }
     String realPath(String path) throws Exception;  // symbolic links resolved; null when it does not exist
+    /* The regular files under folder, relative to it (symbolic links not followed nor listed); at most max + 1 */
+    default List<String> files(String folder, int max) throws Exception {
+      throw new UnsupportedOperationException("listing a folder");
+    }
+    default void delete(List<String> paths) throws Exception {
+      throw new UnsupportedOperationException("deleting files");
+    }
   }
 
   static final long MAX_BYTES = 512L * 1024 * 1024;
@@ -55,7 +62,8 @@ final class FileUpload {
   private static final List<String> TEXT = Arrays.asList("txt", "json", "yaml", "yml", "xml", "properties", "csv", "sql",
       "md", "html", "js", "sh", "conf", "cfg", "ini", "rpgle", "sqlrpgle", "clle", "cmd", "pnlgrp", "dspf", "pf", "lf",
       "bnd", "rpgleinc", "cbl", "cblle", "sqlcblle", "c", "h", "py", "java", "exp", "cpp", "cc", "cxx", "hpp", "hh", "rs",
-      "toml", "awk", "mk", "bash", "ksh", "pl", "rb", "go", "ts", "makefile", "gnumakefile");
+      "toml", "awk", "mk", "bash", "ksh", "pl", "rb", "go", "ts", "makefile", "gnumakefile", "css", "scss", "less", "mjs",
+      "cjs", "jsx", "tsx", "svg", "map", "htm", "webmanifest");
   /* Read line by line by PASE (sh, awk, ld -bE:), where a \r is part of the line: these go with LF line ends (a file
      edited on Windows has CRLF) unless eol: keep */
   private static final Set<String> LF_ENDS = new HashSet<String>(Arrays.asList("sh", "bash", "ksh", "awk", "exp", "mk",
@@ -184,6 +192,7 @@ final class FileUpload {
     result.put("bytes", local.length());
     result.put("sha256", sha256(local));
     if (args.path("extract").asBoolean(false)) return extract(args, project, ifs, local, to, allowed, result);
+    if (args.path("clean").asBoolean(false)) throw new IllegalArgumentException("clean goes with extract: it deletes what the archive no longer has");
 
     String name = args.path("name").asText(local.getName()).trim();
     if (!isFileName(name)) throw new IllegalArgumentException("'name' is a file name, without folders");
@@ -369,7 +378,8 @@ final class FileUpload {
     boolean confirm = args.path("confirm").asBoolean(false);
     Path work = confirm ? Files.createTempDirectory("mc-extract") : null;  // owner only
     try {
-      Unpacked unpacked = unpack(local, work, exactCase(to));
+      boolean exact = exactCase(resolved(ifs, to));  // where 'to' really is: a link from /QOpenSys may lead to /home
+      Unpacked unpacked = unpack(local, work, exact);
       checkInside(ifs, to, allowed);
       for (String f : unpacked.folders) {
         checkInside(ifs, to + "/" + f, allowed);
@@ -402,6 +412,12 @@ final class FileUpload {
             + (replaced.size() > 20 ? ", ..." : ""));
       }
       if (!ifs.isFolder(to)) result.put("createsFolder", to);
+      List<String> stale = args.path("clean").asBoolean(false) ? stale(ifs, to, exact, unpacked.files.keySet())
+          : Collections.<String>emptyList();
+      if (!stale.isEmpty()) {
+        result.put("wouldDelete", stale.size() + " file(s) in " + to + " the archive does not have, after it is in place: "
+            + String.join(", ", stale.subList(0, Math.min(20, stale.size()))) + (stale.size() > 20 ? ", ..." : ""));
+      }
       if (!confirm) {
         result.put("next", "Nothing was uploaded. Show this to the user; if they agree, call again with confirm: true.");
         return result;
@@ -426,6 +442,13 @@ final class FileUpload {
         if (isText(file.getKey())) utf8.add(remote);
       }
       if (!utf8.isEmpty()) ifs.utf8(utf8);
+      if (!stale.isEmpty()) {  // only once every file of the archive is in place
+        List<String> paths = new ArrayList<String>();
+        for (String file : stale) paths.add(to + "/" + file);
+        ifs.delete(paths);
+        result.put("deleted", stale.size() + " file(s) the archive does not have");
+        result.remove("wouldDelete");
+      }
     } finally {
       if (work != null) {
         try (DirectoryStream<Path> copies = Files.newDirectoryStream(work)) {
@@ -438,6 +461,23 @@ final class FileUpload {
     result.remove("next");
     log(project, result);
     return result;
+  }
+
+  /*
+   * clean: the files under 'to' that are not in the archive (old content-hashed bundles: main-1A2B.js), compared as the
+   * folder compares names (/home does not tell Main.js from main.js: that one is the archive's, not stale)
+   */
+  private static List<String> stale(Ifs ifs, String to, boolean exact, Set<String> archive) throws Exception {
+    Set<String> kept = new HashSet<String>();
+    for (String file : archive) kept.add(exact ? file : file.toLowerCase(Locale.ROOT));
+    List<String> there = ifs.files(to, MAX_ENTRIES);
+    if (there.size() > MAX_ENTRIES) {
+      throw new IllegalArgumentException(to + " has more than " + MAX_ENTRIES + " files: clean is for a folder the archive fills");
+    }
+    List<String> stale = new ArrayList<String>();
+    for (String file : there) if (!kept.contains(exact ? file : file.toLowerCase(Locale.ROOT))) stale.add(file);
+    Collections.sort(stale);
+    return stale;
   }
 
   /* /QOpenSys tells upper from lower case; the rest of the IFS (/home, ...) does not */
@@ -494,6 +534,17 @@ final class FileUpload {
       @Override public String realPath(String path) throws Exception {
         return ssh.realPath(path);
       }
+      @Override public List<String> files(String folder, int max) throws Exception {
+        if (!isFolder(folder)) return Collections.<String>emptyList();
+        return ssh.regularFiles(ssh.realPath(folder), max + 1);  // from where it really is; a failure is an error
+      }
+      @Override public void delete(List<String> paths) throws Exception {
+        for (int i = 0; i < paths.size(); i += 50) {
+          StringBuilder rm = new StringBuilder("/QOpenSys/usr/bin/rm -f --");
+          for (String path : paths.subList(i, Math.min(paths.size(), i + 50))) rm.append(' ').append(SshTarget.quote(path));
+          ssh.exec(rm.toString());
+        }
+      }
     };
   }
 
@@ -545,6 +596,29 @@ final class FileUpload {
       @Override public String realPath(String path) throws Exception {
         com.ibm.as400.access.IFSFile f = new com.ibm.as400.access.IFSFile(system, path);
         return f.exists() ? f.getCanonicalPath() : null;
+      }
+      @Override public List<String> files(String folder, int max) throws Exception {
+        List<String> files = new ArrayList<String>();
+        com.ibm.as400.access.IFSFile root = new com.ibm.as400.access.IFSFile(system, folder);
+        if (!root.isDirectory()) return files;
+        walk(new com.ibm.as400.access.IFSFile(system, root.getCanonicalPath()), "", files, max + 1);
+        return files;
+      }
+      private void walk(com.ibm.as400.access.IFSFile folder, String prefix, List<String> files, int max) throws Exception {
+        com.ibm.as400.access.IFSFile[] entries = folder.listFiles();
+        if (entries == null) throw new java.io.IOException("Could not list " + folder.getPath());  // never a partial list
+        for (com.ibm.as400.access.IFSFile e : entries) {
+          if (files.size() >= max) return;
+          if (e.isSymbolicLink()) continue;
+          if (e.isDirectory()) walk(e, prefix + e.getName() + "/", files, max);
+          else if (e.isFile()) files.add(prefix + e.getName());
+        }
+      }
+      @Override public void delete(List<String> paths) throws Exception {
+        for (String path : paths) {
+          com.ibm.as400.access.IFSFile f = new com.ibm.as400.access.IFSFile(system, path);
+          if (!f.delete() && f.exists()) throw new java.io.IOException("Could not delete " + path);
+        }
       }
     };
   }

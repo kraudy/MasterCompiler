@@ -27,6 +27,16 @@ final class ReadConnection implements AutoCloseable {
     this.connections = connections;
   }
 
+  /* Work done with the connection, held for all of it: close() waits for it to end */
+  interface Work<T> {
+    T with(Connection connection) throws Exception;
+  }
+
+  /* A use outside the build lane (ifs_read meanwhile): the connection cannot be closed under it */
+  synchronized <T> T with(Work<T> work) throws Exception {
+    return work.with(get());
+  }
+
   /* As it is (the monitor qualifies every name): opened when there is none */
   synchronized Connection get() throws Exception {
     if (connection != null && !connection.isClosed()) return connection;

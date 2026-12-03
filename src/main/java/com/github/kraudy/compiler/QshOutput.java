@@ -56,6 +56,28 @@ final class QshOutput {
     this.before = before;
   }
 
+  static final String PASE_SHELL = "/QOpenSys/usr/bin/sh";
+  /* sh started by Qshell has Qshell's PATH: the open source packages (gzip, tar, make from yum) first, then PASE's own */
+  static final String PASE_PATH = "PATH=/QOpenSys/pkgs/bin:/QOpenSys/usr/bin:$PATH; export PATH; ";
+
+  /*
+   * run_command pase: true: a shell line for PASE's sh, as one CL command (QSH runs sh -c, so the line's pipes are PASE
+   * pipes: Qshell's between PASE programs, gzip | tar, can hang). Quoted for sh, then for CL.
+   */
+  static String pase(String line) {
+    String forSh = PASE_SHELL + " -c '" + (PASE_PATH + line).replace("'", "'\"'\"'") + "'";
+    return "QSH CMD('" + forSh.replace("'", "''") + "')";
+  }
+
+  /* A Qshell command with a pipe that is not run by PASE's sh: what the preview warns of */
+  static boolean qshellPipe(String command) {
+    return COMMANDS.contains(ReadOnlyCommands.name(command)) && command.contains("|") && !command.contains(PASE_SHELL);
+  }
+
+  static final String PIPE_WARNING = "A pipe in Qshell between PASE programs (gzip -dc ... | tar xf -) can hang: Qshell's "
+      + "pipes do not mix with PASE's. pase: true runs the line in " + PASE_SHELL + " instead (one PASE pipe), with the same "
+      + "output and exitStatus";
+
   /* A Qshell command whose output MC takes: not one that sets the variable itself */
   static boolean captures(String command) {
     return COMMANDS.contains(ReadOnlyCommands.name(command)) && !command.toUpperCase(Locale.ROOT).contains(VARIABLE);

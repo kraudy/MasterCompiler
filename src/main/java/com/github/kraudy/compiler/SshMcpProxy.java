@@ -230,6 +230,10 @@ public class SshMcpProxy {
         buildCalls.add(id.toString());
         queuedBuilds.incrementAndGet();
       }
+      /* a run_command that answers running goes on there, as a build: its buildId is followed the same way */
+      if (tool.equals("run_command") && request.path("params").path("arguments").path("confirm").asBoolean(false)) {
+        buildCalls.add(id.toString());
+      }
       String call = line;
       calls.execute(() -> forward(call));  // one at a time, in order
     }
@@ -822,6 +826,11 @@ public class SshMcpProxy {
    */
   private final Set<String> buildCalls = java.util.concurrent.ConcurrentHashMap.newKeySet();
   private volatile String remoteBuild;
+
+  /* The build or run_command it saw running on the IBM i and not end yet; null when none */
+  String remoteBuild() {
+    return remoteBuild;
+  }
   private final Map<String, CompletableFuture<JsonNode>> ownCalls = new java.util.concurrent.ConcurrentHashMap<String, CompletableFuture<JsonNode>>();
   private final java.util.concurrent.atomic.AtomicInteger ownIds = new java.util.concurrent.atomic.AtomicInteger();
 
@@ -850,7 +859,14 @@ public class SshMcpProxy {
 
   void noteBuild(JsonNode response) {
     try {
-      JsonNode text = mapper.readTree(response.path("result").path("content").path(0).path("text").asText("{}"));
+      JsonNode meta = response.path("result").path("_meta");
+      JsonNode text;
+      try {
+        text = mapper.readTree(response.path("result").path("content").path(0).path("text").asText("{}"));
+      } catch (Exception notJson) {
+        text = mapper.createObjectNode();
+      }
+      if (!text.isObject() || !text.has("buildId") && meta.has("buildId")) text = meta;  // a run_command's refusal text: its _meta
       if (!text.isObject()) return;
       JsonNode build = text.has("buildId") ? text : text.path("build");
       if (!build.isObject() || !build.has("buildId")) return;
