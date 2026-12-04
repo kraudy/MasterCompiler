@@ -3,6 +3,25 @@
 What changed in each release, for people updating MasterCompiler (MC) and for agents reading the setup guide.
 Download any release from https://github.com/kraudy/MasterCompiler/releases.
 
+## v0.3.58
+
+- `find_object` no longer leaves SQL0418 (untyped parameter marker) in the joblog on every call. The authority
+  check takes two typed system names (library, file), and it answers only for files, as the IBM i's SQL check does:
+  `authorized` is whether you may read a file's data; other types have no `authorized` (the answer lists only objects
+  you have some authority to). The check is prepared once per call, not once per object.
+- `find_object`'s `resolvesTo`, `libraryList` and `libraryListPosition` take the whole library list in the order
+  `*LIBL` searches it, the system part first. `find_export` with `program` finds a service program bound as `*LIBL`
+  in QSYS (the runtime service programs) instead of saying it is not on MC's library list, and so do the other
+  tools that resolve a name without a library. That resolution is one statement on the library list, not a search of every
+  library with an authority check per object.
+- `download_object`: a failed save says why. The escape message comes with the diagnostics before it, e.g. CPF3770
+  with the CPF3760 that names the object you may not save. `run_command` failures, and a build target's failure line,
+  include a message of type DIAGNOSTIC also when its severity is below 30 (CPF3760 is 20).
+- `import_source` of a table, view or index whose recorded source member is gone gets its DDL from
+  `QSYS2.GENERATE_SQL`, named after the object, instead of listing the member in `notImported`. That covers a table
+  created by a script in the building job's QTEMP and a member deleted since. `recordedSource` names that member.
+  MC no longer looks for a QTEMP member in its own QTEMP.
+
 ## v0.3.57
 
 - `run_command` runs on a thread of its own, as a build does (wrong arguments are still refused before connecting). Past `wait` seconds (default 60, up to 120) it answers

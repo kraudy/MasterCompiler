@@ -57,7 +57,7 @@ it answers with the tool, its arguments, an example and whether MC covers the ne
 | Db2 and objects | read-only Db2 query; the whole result as csv, json, md or inserts | `sql` (statement, format, dest, bom, maxRows, set, connection); CLI `--sql "VALUES 1"` |
 | Db2 and objects | which library holds an object, and authority to it | `find_object` (name, type) |
 | Db2 and objects | who exports a procedure (binder errors) | `find_export` (symbol, serviceProgram) |
-| Db2 and objects | what a program is bound to; who resolves each import | `find_export` (program, symbols). Partly: The catalog views MC reads have the bound modules and service programs and their exports, not a program's import list: give the imports in symbols (from the binder listing or the prototypes it calls) and each comes back with the bound service program that exports it. |
+| Db2 and objects | what a program is bound to; who resolves each import | `find_export` (program, symbols). Partly: The catalog views MC reads have the bound modules and service programs and their exports, not a program's import list: give the imports in symbols (from the binder listing or the prototypes it calls) and each comes back with the bound service program that exports it. A service program bound as *LIBL is found as *LIBL finds it, the system part (QSYS's runtime service programs) first. |
 | Db2 and objects | the same object here and on another system | `compare` (object, connection) |
 | Db2 and objects | an object's timestamps on a read-only server, for compare | `object_info` (object) |
 | Db2 and objects | a table's rows, typed, from a read-only server for copy_rows | `export_rows` (from) |

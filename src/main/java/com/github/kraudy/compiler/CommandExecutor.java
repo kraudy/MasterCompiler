@@ -481,7 +481,7 @@ public class CommandExecutor {
 
     try (Statement stmt = connection.createStatement();
          ResultSet rsMessages = stmt.executeQuery(
-             "SELECT MESSAGE_TIMESTAMP, MESSAGE_ID, SEVERITY, MESSAGE_TEXT " +
+             "SELECT MESSAGE_TIMESTAMP, MESSAGE_ID, SEVERITY, MESSAGE_TEXT, MESSAGE_TYPE " +
              "FROM TABLE(QSYS2.JOBLOG_INFO('*')) " +
              "WHERE FROM_USER = USER " +
              "AND MESSAGE_TIMESTAMP > '" + since + "' " +
@@ -498,6 +498,7 @@ public class CommandExecutor {
             msg.id = trim(rsMessages.getString("MESSAGE_ID"));
             msg.severity = rsMessages.getInt("SEVERITY");
             msg.text = trim(rsMessages.getString("MESSAGE_TEXT"));
+            msg.type = trim(rsMessages.getString("MESSAGE_TYPE"));
             joblog.add(msg);
         }
 

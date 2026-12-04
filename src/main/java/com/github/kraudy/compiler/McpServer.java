@@ -651,8 +651,9 @@ public class McpServer {
     connectionProperty(findObjProps);
     findObj.putArray("required").add("name");
     tools.add(tool("find_object",
-        "Every library holding an object, which one the spec's library list resolves to (resolvesTo), and whether "
-        + "you are authorized to use each. Use it before reading or changing anything named without a library.",
+        "Every library holding an object (only those you have some authority to), which one the spec's library list "
+        + "resolves to (resolvesTo: its system part first, as *LIBL searches), and of a file whether you may read its data "
+        + "(authorized). Use it before reading or changing anything named without a library.",
         findObj));
 
     ObjectNode findExp = mapper.createObjectNode();
@@ -2695,9 +2696,8 @@ public class McpServer {
     for (java.util.Map.Entry<String, java.util.TreeSet<String>> file : FileWrites.parse(
         java.nio.file.Files.readAllLines(source.toPath(), java.nio.charset.StandardCharsets.UTF_8)).entrySet()) {
       String name = file.getKey();
-      String lib = name.contains("/") ? name.substring(0, name.indexOf('/'))
-          : new SqlTools().findObject(connection, name, "*FILE").path("resolvesTo").asText("");
-      if (lib.contains("/")) lib = lib.substring(0, lib.indexOf('/'));
+      String lib = name.contains("/") ? name.substring(0, name.indexOf('/')) : SqlTools.libraryOf(connection, name, "*FILE");
+      if (lib == null) lib = SqlTools.NOT_ON_LIST;
       String line = name.substring(name.indexOf('/') + 1) + " " + String.join("/", file.getValue()) + " -> " + (lib.isEmpty() ? "?" : lib);
       writes.add(line);
       final String l = lib;
@@ -3083,11 +3083,25 @@ public class McpServer {
     }
   }
 
+  /*
+   * Why a command run through QCMDEXC since 'since' failed: its escape message and the diagnostics before it (CPF3770
+   * 'no objects saved' says why only in its CPF3760s), as run_command says it; the call's own text without them
+   */
+  static String whyFailed(CommandExecutor executor, Timestamp since, SQLException e) {
+    try {
+      return CommandFailure.summary(executor.getJoblogMessages(since), Collections.<BuildReport.CompileError>emptyList(), e.getMessage());
+    } catch (RuntimeException unread) {
+      return e.getMessage();
+    }
+  }
+
   /* A download's copy into a stream file in folder, by this job (it sees its QTEMP); returns the copy's path */
   private String stageDownload(JsonNode args, String folder) throws Exception {
     String copy = FileDownload.stagedPath(folder);
     FileDownload.Staging how = FileDownload.staging(args, copy);  // wrong arguments: refused before anything runs
     connectWithLibraryList();
+    CommandExecutor executor = new CommandExecutor(connection, false, false, false);
+    Timestamp since = executor.getCurrentTime();  // the joblog says why a command failed (SAVOBJ: a diagnostic per object)
     int done = 0;
     try (PreparedStatement ps = connection.prepareStatement("CALL QSYS2.QCMDEXC(?)")) {
       try {
@@ -3100,7 +3114,8 @@ public class McpServer {
         /* a copy cut off half way (a conversion error, the disk full) is not left there */
         if (IBMiDotEnv.isIBMi()) java.nio.file.Files.deleteIfExists(java.nio.file.Paths.get(copy));
         else new IFSFile(system, copy).delete();
-        throw new IllegalArgumentException("The copy for the download failed: " + how.commands.get(done) + ": " + e.getMessage());
+        throw new IllegalArgumentException("The copy for the download failed: " + how.commands.get(done) + ": "
+            + whyFailed(executor, since, e));
       } finally {
         if (how.cleanup != null && done > 0) {
           try {
@@ -3187,7 +3202,7 @@ public class McpServer {
         List<SourceLocator.SourceRef> refs = new java.util.ArrayList<SourceLocator.SourceRef>(located.sources);
         refs.addAll(located.copybooks);
         for (SourceLocator.SourceRef ref : refs) {
-          if ("missing".equals(ref.status) || "stream_file".equals(ref.status)) {
+          if (SourceLocator.MISSING.equals(ref.status) || "stream_file".equals(ref.status)) {
             notImported.add((ref.streamFile != null ? ref.streamFile : ref.key()) + ": " + ref.note);
           } else if (seen.add(ref.key())) {
             sources.add(ref);

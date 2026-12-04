@@ -157,7 +157,7 @@ areas:
         tool: import_source
         args: [objects, members, into, dest, flat]
         cli: "--import LIB/SRCPF -o repo"
-        limits: "dest: a folder on this PC the reference copies go to as well (outside the project with confirm: true); flat: true without the <LIB>/<SRCPF>/ folders."
+        limits: "dest: a folder on this PC the reference copies go to as well (outside the project with confirm: true); flat: true without the <LIB>/<SRCPF>/ folders. A table, view or index whose recorded member is gone (created from a script in QTEMP, or the member deleted) gets its DDL from QSYS2.GENERATE_SQL, named after the object; recordedSource says which member it named."
       - id: find-source
         what: where an object was compiled from
         needs: [source of a program, which member, compiled from, external programs, donde esta el fuente]
@@ -188,6 +188,7 @@ areas:
         tool: find_object
         args: [name, type]
         example: {name: "CUSTMAST"}
+        limits: "Lists only objects you have some authority to; authorized (whether you may read the data) is answered for a file only, as the IBM i's SQL check is. resolvesTo searches the system part of the library list first, as *LIBL does."
       - id: find-export
         what: who exports a procedure (binder errors)
         needs: [binder error, CPD5D02, definition not found for symbol, exported procedure, service program exports]
@@ -201,7 +202,7 @@ areas:
         tool: find_export
         args: [program, symbols]
         example: {program: "MYLIB/ORD100", symbols: ["CALCTAX"]}
-        limits: "The catalog views MC reads have the bound modules and service programs and their exports, not a program's import list: give the imports in symbols (from the binder listing or the prototypes it calls) and each comes back with the bound service program that exports it."
+        limits: "The catalog views MC reads have the bound modules and service programs and their exports, not a program's import list: give the imports in symbols (from the binder listing or the prototypes it calls) and each comes back with the bound service program that exports it. A service program bound as *LIBL is found as *LIBL finds it, the system part (QSYS's runtime service programs) first."
       - id: compare-object
         what: the same object here and on another system
         needs: [compare object, is production running my change, same program on both systems, comparar objeto]
@@ -252,7 +253,7 @@ areas:
         args: [object, objects, eachObject, type, dataCompression, dest]
         example: {object: "MYLIB/ORD100", type: "*PGM", dataCompression: "*NO", dest: "out/"}
         cli: "--download MYLIB/ORD100 -o out"
-        limits: "One call does DLTF, CRTSAVF, SAVOBJ, the download and DLTF: the save file is MC's own in QTEMP, deleted even when a step fails. objects with eachObject: true: a save file per object (LIB_OBJ.savf, any library) in one call, as --download."
+        limits: "One call does DLTF, CRTSAVF, SAVOBJ, the download and DLTF: the save file is MC's own in QTEMP, deleted even when a step fails. A failed save says why: its escape message and the diagnostics before it (CPF3770 with each CPF3760, the object you may not save). objects with eachObject: true: a save file per object (LIB_OBJ.savf, any library) in one call, as --download."
       - id: upload
         what: a file or an archive to an IFS folder
         needs: [upload file, upload a file outside the project, upload without editing the spec, deploy bundle, zip extract, unzip, untar, tar.gz, unpack an archive, copy to ifs, upload several files, crlf line endings, shell script from windows, deploy a static site, old hashed bundles, delete stale files, subir archivo, descomprimir]

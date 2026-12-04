@@ -38,6 +38,7 @@ final class CommandFailure {
     LISTED_BY.put("RUNSQLSTM", new Listing(null, true, "SQL"));
   }
   static final int DIAGNOSTIC = 30;   // severity from which a message says why
+  static final String DIAGNOSTIC_TYPE = "DIAGNOSTIC";  // or its type, whatever its severity (CPF3760 is 20)
   static final int MAX_LISTING = 50;  // listing messages kept
 
   private CommandFailure() {}
@@ -98,7 +99,7 @@ final class CommandFailure {
     for (BuildReport.JoblogMessage m : joblog) if (m.severity >= DIAGNOSTIC && (escape == null || m.severity >= escape.severity)) escape = m;
     Map<String, List<BuildReport.JoblogMessage>> byId = new LinkedHashMap<String, List<BuildReport.JoblogMessage>>();
     for (BuildReport.JoblogMessage m : joblog) {
-      if (m.severity < DIAGNOSTIC || m == escape) continue;
+      if (m == escape || (m.severity < DIAGNOSTIC && !DIAGNOSTIC_TYPE.equals(m.type))) continue;
       byId.computeIfAbsent(m.id, id -> new ArrayList<BuildReport.JoblogMessage>()).add(m);
     }
     List<String> diagnostics = new ArrayList<String>();

@@ -331,6 +331,18 @@ final class SqlTools {
     return libs;
   }
 
+  /* The job's whole library list as *LIBL searches it: system part, product libraries, current library, user part (QTEMP left out) */
+  static List<String> searchOrder(Connection connection) throws SQLException {
+    List<String> libs = new ArrayList<String>();
+    try (Statement stmt = connection.createStatement();
+         ResultSet rs = stmt.executeQuery("SELECT TRIM(SYSTEM_SCHEMA_NAME) FROM QSYS2.LIBRARY_LIST_INFO ORDER BY ORDINAL_POSITION")) {
+      while (rs.next()) {
+        if (!"QTEMP".equals(rs.getString(1))) libs.add(rs.getString(1));
+      }
+    }
+    return libs;
+  }
+
   /* The CHGLIBL that gives another job this job's current library and user library list (QTEMP left out) */
   static String libraryListCommand(Connection connection) throws SQLException {
     return libraryListCommand(connection, false);
@@ -537,8 +549,7 @@ final class SqlTools {
         lib = name.substring(0, name.indexOf('/'));
         name = name.substring(name.indexOf('/') + 1);
       } else {
-        String resolved = findObject(connection, name, "*FILE").path("resolvesTo").asText("");
-        if (resolved.contains("/")) lib = resolved.substring(0, resolved.indexOf('/'));
+        lib = libraryOf(connection, name, "*FILE");
       }
       if (lib == null) {
         result.put("generatedColumns", "not checked: " + name + " is not on the library list");
@@ -583,7 +594,7 @@ final class SqlTools {
   ObjectNode findObject(Connection connection, String name, String type) throws SQLException {
     String object = name.trim().toUpperCase(Locale.ROOT);
     String types = type == null || type.trim().isEmpty() ? "*ALL" : type.trim().toUpperCase(Locale.ROOT);
-    List<String> libl = libraryList(connection);
+    List<String> libl = searchOrder(connection);
     ObjectNode result = mapper.createObjectNode();
     result.put("object", object);
     result.put("type", types);
@@ -591,7 +602,7 @@ final class SqlTools {
     String winner = null;
     int best = Integer.MAX_VALUE;
     String prefix = object.endsWith("*") && !object.equals("*ALL") ? object.substring(0, object.length() - 1) : null;
-    try (PreparedStatement stmt = connection.prepareStatement(
+    try (Authority authority = new Authority(connection); PreparedStatement stmt = connection.prepareStatement(
         "SELECT TRIM(OBJLIB), TRIM(OBJTYPE), COALESCE(TRIM(OBJATTRIBUTE), ''), COALESCE(TRIM(OBJTEXT), ''), " +
         "COALESCE(TRIM(SQL_OBJECT_TYPE), ''), TRIM(OBJNAME), COALESCE(TRIM(OBJLONGNAME), '') " +
         "FROM TABLE(QSYS2.OBJECT_STATISTICS(?, ?, OBJECT_NAME => ?)) X")) {
@@ -625,15 +636,39 @@ final class SqlTools {
                 winner = lib + "/" + named + " " + objectType;
               }
             }
-            entry.put("authorized", authorized(connection, lib, named, objectType));
+            String readable = authority.of(lib, named, objectType);
+            if (readable != null) entry.put("authorized", readable);
           }
         }
       }
     }
-    result.put("resolvesTo", winner != null ? winner : "not on the library list");
+    result.put("resolvesTo", winner != null ? winner : NOT_ON_LIST);
     result.put("libraryList", String.join(" ", libl));
-    if (found.size() == 0) result.put("note", "No such object in any library you can see");
+    result.put("note", found.size() == 0 ? "No such object in any library you can see (an object you have no authority "
+        + "to is not listed)" : AUTHORITY_NOTE);
     return result;
+  }
+
+  static final String AUTHORITY_NOTE = "Only objects you have some authority to are listed; authorized (of a file): whether "
+      + "you may read its data";
+  static final String NOT_ON_LIST = "not on the library list";
+
+  /*
+   * The library NAME (of one of types; its system or SQL name) is found in on the job's library list, the system
+   * part first, as *LIBL finds it; null when it is not there (QTEMP is not looked in). One statement
+   */
+  static String libraryOf(Connection connection, String name, String types) throws SQLException {
+    try (PreparedStatement stmt = connection.prepareStatement("SELECT TRIM(X.OBJLIB) "
+        + "FROM TABLE(QSYS2.OBJECT_STATISTICS('*LIBL', ?, OBJECT_NAME => ?)) X "
+        + "JOIN QSYS2.LIBRARY_LIST_INFO L ON L.SYSTEM_SCHEMA_NAME = X.OBJLIB WHERE L.SYSTEM_SCHEMA_NAME <> 'QTEMP' "
+        + "ORDER BY L.ORDINAL_POSITION FETCH FIRST 1 ROW ONLY")) {
+      stmt.setString(1, types);
+      stmt.setString(2, name.trim().toUpperCase(Locale.ROOT));
+      stmt.setQueryTimeout(TIMEOUT_SECONDS);
+      try (ResultSet rs = stmt.executeQuery()) {
+        return rs.next() ? rs.getString(1) : null;
+      }
+    }
   }
 
   /*
@@ -721,9 +756,8 @@ final class SqlTools {
       lib = name.substring(0, name.indexOf('/'));
       name = name.substring(name.indexOf('/') + 1);
     } else {
-      String resolved = findObject(connection, name, type != null ? type : "*PGM *SRVPGM").path("resolvesTo").asText("");
-      if (!resolved.contains("/")) throw new IllegalArgumentException("Program " + name + " is not on the library list");
-      lib = resolved.substring(0, resolved.indexOf('/'));
+      lib = libraryOf(connection, name, type != null ? type : "*PGM *SRVPGM");
+      if (lib == null) throw new IllegalArgumentException("Program " + name + " is " + NOT_ON_LIST);
     }
     List<String> types = programTypes(connection, lib, name);
     if (type == null && types.size() > 1) {
@@ -769,10 +803,10 @@ final class SqlTools {
       String[] s = srvpgms.get(i);
       if (!s[0].startsWith("*")) continue;
       ObjectNode entry = (ObjectNode) bound.get(i);
-      String resolved = findObject(connection, s[1], "*SRVPGM").path("resolvesTo").asText("");
+      String resolved = libraryOf(connection, s[1], "*SRVPGM");
       entry.put("boundAs", s[0] + "/" + s[1]);
-      if (resolved.contains("/")) {
-        s[0] = resolved.substring(0, resolved.indexOf('/'));
+      if (resolved != null) {
+        s[0] = resolved;
         entry.put("serviceProgram", s[0] + "/" + s[1]).put("resolvedOn", "MC's library list");
       } else {
         entry.put("serviceProgram", "not on MC's library list");
@@ -857,9 +891,8 @@ final class SqlTools {
       lib = name.substring(0, name.indexOf('/'));
       name = name.substring(name.indexOf('/') + 1);
     } else {
-      String resolved = findObject(connection, name, "*SRVPGM").path("resolvesTo").asText("");
-      if (!resolved.contains("/")) throw new IllegalArgumentException("Service program " + name + " is not on the library list");
-      lib = resolved.substring(0, resolved.indexOf('/'));
+      lib = libraryOf(connection, name, "*SRVPGM");
+      if (lib == null) throw new IllegalArgumentException("Service program " + name + " is " + NOT_ON_LIST);
     }
     ObjectNode result = mapper.createObjectNode();
     result.put("serviceProgram", lib + "/" + name);
@@ -1085,9 +1118,8 @@ final class SqlTools {
       lib = name.substring(0, name.indexOf('/'));
       name = name.substring(name.indexOf('/') + 1);
     } else {
-      String resolved = findObject(connection, name, "*FILE").path("resolvesTo").asText("");
-      if (!resolved.contains("/")) throw new IllegalArgumentException(name + " is not in the libraries this connection reads " + allowed);
-      lib = resolved.substring(0, resolved.indexOf('/'));
+      lib = libraryOf(connection, name, "*FILE");
+      if (lib == null) throw new IllegalArgumentException(name + " is not in the libraries this connection reads " + allowed);
     }
     if (!allowed.contains(lib)) throw new IllegalArgumentException(lib + "/" + name + ": this connection reads only " + allowed);
     List<String> columns = RowCopier.columns(connection, lib + "/" + name);
@@ -1168,16 +1200,43 @@ final class SqlTools {
   }
 
   /* *USE-like authority (QSYS2.SQL_CHECK_AUTHORITY); null text when the system cannot tell */
-  private static String authorized(Connection connection, String lib, String object, String type) {
-    try (PreparedStatement stmt = connection.prepareStatement("VALUES QSYS2.SQL_CHECK_AUTHORITY(?, ?, ?)")) {
-      stmt.setString(1, lib);
-      stmt.setString(2, object);
-      stmt.setString(3, type);
-      try (ResultSet rs = stmt.executeQuery()) {
-        return rs.next() ? (rs.getInt(1) == 1 ? "yes" : "no") : "unknown";
+  /*
+   * Whether this user may read a file's data: QSYS2.SQL_CHECK_AUTHORITY(library, file), both system names, which
+   * answers of a *FILE only (0 for any other type, a program anyone may call too). Its markers are typed: an untyped
+   * one is SQL0418, in the joblog each time. Prepared once, at the first file; of() is null for another type
+   */
+  static final class Authority implements AutoCloseable {
+    static final String CHECK = "VALUES QSYS2.SQL_CHECK_AUTHORITY(CAST(? AS VARCHAR(10)), CAST(? AS VARCHAR(10)))";
+    static final String CHECKED_TYPE = "*FILE";
+    static final String YES = "yes", NO = "no", UNKNOWN = "unknown";
+    private final Connection connection;
+    private PreparedStatement check;
+
+    Authority(Connection connection) {
+      this.connection = connection;
+    }
+
+    String of(String lib, String object, String type) {
+      if (!CHECKED_TYPE.equals(type)) return null;
+      try {
+        if (check == null) check = connection.prepareStatement(CHECK);
+        check.setString(1, lib);
+        check.setString(2, object);
+        try (ResultSet rs = check.executeQuery()) {
+          return rs.next() ? (rs.getInt(1) == 1 ? YES : NO) : UNKNOWN;
+        }
+      } catch (SQLException e) {
+        return UNKNOWN;
       }
-    } catch (SQLException e) {
-      return "unknown";
+    }
+
+    @Override
+    public void close() {
+      try {
+        if (check != null) check.close();
+      } catch (SQLException e) {
+        /* closed with its connection */
+      }
     }
   }
 

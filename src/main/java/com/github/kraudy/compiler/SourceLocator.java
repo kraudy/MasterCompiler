@@ -14,6 +14,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 /*
  * find_source: where the IBM i says an object was compiled from, so an agent can read (or import) the
@@ -35,6 +36,8 @@ public class SourceLocator {
   private static final List<String> DDL_TYPES = Arrays.asList("TABLE", "VIEW", "INDEX");
   private static final String DEFAULT_TYPES = "*PGM *SRVPGM *MODULE *FILE *CMD *BNDDIR";
   private static final int COPY_DEPTH = 5;
+  static final String MISSING = "missing";
+  static final String TEMPORARY = "QTEMP";
 
   private final Connection connection;
 
@@ -52,6 +55,7 @@ public class SourceLocator {
     public String module;        // ILE: the bound module built from it
     public String status;        // ok, changed_since_compile, missing, stream_file, ddl
     public String note;
+    @JsonInclude(JsonInclude.Include.NON_NULL) public String recordedSource;  // ddl: the member the object names, gone
     @JsonIgnore LibraryImporter.Built built;
     @JsonIgnore String ddlName;  // GENERATE_SQL object name
     @JsonIgnore String ddlType;
@@ -103,23 +107,15 @@ public class SourceLocator {
   /* Where else it is, and whether the user may use it there (a missing authority looks like "not found") */
   private String elsewhere(String name, String types) {
     List<String> found = new ArrayList<String>();
-    try (PreparedStatement stmt = connection.prepareStatement(
-        "SELECT TRIM(OBJLIB), TRIM(OBJTYPE) FROM TABLE(QSYS2.OBJECT_STATISTICS('*ALL', ?, OBJECT_NAME => ?)) X")) {
+    try (SqlTools.Authority authority = new SqlTools.Authority(connection); PreparedStatement stmt = connection.prepareStatement(
+        "SELECT TRIM(OBJLIB), TRIM(OBJTYPE), TRIM(OBJNAME) FROM TABLE(QSYS2.OBJECT_STATISTICS('*ALL', ?, OBJECT_NAME => ?)) X")) {
       stmt.setString(1, types);
       stmt.setString(2, name);
       stmt.setQueryTimeout(60);
       try (ResultSet rs = stmt.executeQuery()) {
         while (rs.next() && found.size() < 10) {
-          String auth = "";
-          try (PreparedStatement check = connection.prepareStatement("VALUES QSYS2.SQL_CHECK_AUTHORITY(?, ?, ?)")) {
-            check.setString(1, rs.getString(1));
-            check.setString(2, name);
-            check.setString(3, rs.getString(2));
-            try (ResultSet a = check.executeQuery()) {
-              if (a.next()) auth = a.getInt(1) == 1 ? "" : ", no *USE authority";
-            }
-          } catch (SQLException unknown) { /* authority not checked */ }
-          found.add(rs.getString(1) + " (" + rs.getString(2) + auth + ")");
+          boolean unreadable = SqlTools.Authority.NO.equals(authority.of(rs.getString(1), rs.getString(3), rs.getString(2)));
+          found.add(rs.getString(1) + " (" + rs.getString(2) + (unreadable ? ", no authority to read its data" : "") + ")");
         }
       }
     } catch (SQLException e) {
@@ -189,23 +185,30 @@ public class SourceLocator {
       if (type.equals("*SRVPGM")) binderSource(located, lib, obj);
       if (!located.sources.isEmpty()) return;
     }
-    if (!srcMbr.isEmpty()) {
-      SourceRef ref = member(srcLib, srcFile, srcMbr, compiled);
-      String mcType = LibraryImporter.objectType(type, located.attribute);
-      if (mcType != null) ref.built = new LibraryImporter.Built(obj, mcType, "object_statistics");
-      located.sources.add(ref);
-      return;
-    }
     String ddlType = located.sqlType != null ? located.sqlType
         : type.equals("*FILE") && "PF".equals(located.attribute) ? "TABLE"
         : type.equals("*FILE") && "LF".equals(located.attribute) ? "VIEW" : null;
-    if (ddlType != null && DDL_TYPES.contains(ddlType)) {
+    boolean generated = ddlType != null && DDL_TYPES.contains(ddlType);
+    String gone = null;  // the recorded member, when it is not there to read
+    if (!srcMbr.isEmpty()) {
+      SourceRef ref = member(srcLib, srcFile, srcMbr, compiled);
+      if (!generated || !MISSING.equals(ref.status)) {
+        String mcType = LibraryImporter.objectType(type, located.attribute);
+        if (mcType != null) ref.built = new LibraryImporter.Built(obj, mcType, "object_statistics");
+        located.sources.add(ref);
+        return;
+      }
+      gone = ref.key() + " (" + ref.note + ")";
+    }
+    if (generated) {
       SourceRef ddl = new SourceRef();
       ddl.library = lib;
       ddl.member = obj;
       ddl.sourceType = "SQL";
       ddl.status = "ddl";
-      ddl.note = "No source member recorded: import_source generates its " + ddlType + " DDL (QSYS2.GENERATE_SQL)";
+      ddl.recordedSource = gone;
+      ddl.note = (gone == null ? "No source member recorded" : "Its recorded source member is gone: " + gone)
+          + ": import_source generates its " + ddlType + " DDL (QSYS2.GENERATE_SQL)";
       ddl.ddlName = longName;
       ddl.ddlType = ddlType;
       ddl.built = new LibraryImporter.Built(obj, ddlType.toLowerCase(), "generate_sql");
@@ -256,7 +259,7 @@ public class SourceLocator {
             ref.note = "Compiled from a stream file on the IFS";
           } else {
             ref = new SourceRef();
-            ref.status = "missing";
+            ref.status = MISSING;
             ref.note = "The module records no source";
           }
           ref.module = rs.getString(1) + "/" + module;
@@ -293,6 +296,11 @@ public class SourceLocator {
     ref.library = library;
     ref.sourceFile = file;
     ref.member = member;
+    if (TEMPORARY.equals(library)) {  // the building job's QTEMP, gone with it (MC's own QTEMP is another)
+      ref.status = MISSING;
+      ref.note = "it was in the QTEMP of the job that built the object";
+      return ref;
+    }
     try (PreparedStatement stmt = connection.prepareStatement(
         "SELECT COALESCE(TRIM(SOURCE_TYPE), ''), LAST_SOURCE_UPDATE_TIMESTAMP FROM QSYS2.SYSPARTITIONSTAT " +
         "WHERE SYSTEM_TABLE_SCHEMA = ? AND SYSTEM_TABLE_NAME = ? AND SYSTEM_TABLE_MEMBER = ?")) {
@@ -301,7 +309,7 @@ public class SourceLocator {
       stmt.setString(3, member);
       try (ResultSet rs = stmt.executeQuery()) {
         if (!rs.next()) {
-          ref.status = "missing";
+          ref.status = MISSING;
           ref.note = "The member no longer exists";
           return ref;
         }
@@ -404,7 +412,7 @@ public class SourceLocator {
       ref.library = library != null ? library : "*LIBL";
       ref.sourceFile = file;
       ref.member = member;
-      ref.status = "missing";
+      ref.status = MISSING;
       ref.note = "Copy member not found in " + (library != null ? library : "the source library or the library list");
       return ref;
     }

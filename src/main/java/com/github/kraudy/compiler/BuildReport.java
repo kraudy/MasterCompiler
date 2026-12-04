@@ -194,6 +194,7 @@ public class BuildReport {
     public String id;
     public int severity;
     public String text;
+    @JsonIgnore public String type;  // the joblog's MESSAGE_TYPE: DIAGNOSTIC, ESCAPE, ...
   }
 
   /*
