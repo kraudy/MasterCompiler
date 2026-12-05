@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 
 import org.junit.jupiter.api.AfterEach;
@@ -146,10 +147,104 @@ class SshKeyAndAuthTest {
   @Test
   void passwordRecommendationContainsKeySetupSteps() {
     String tip = SshTarget.passwordRecommendation("pub400.com", 2222, "USER1");
+    assertTrue(tip.contains("--setup-ssh-key"), tip);
     assertTrue(tip.contains("ssh-keygen"), tip);
     assertTrue(tip.contains("authorized_keys"), tip);
     assertTrue(tip.contains("755") && tip.contains("700") && tip.contains("600"), tip);
     assertTrue(tip.contains("IBMI_SSH_KEY"), tip);
     assertTrue(tip.contains("Java 15+"), tip);
+  }
+
+  @Test
+  void setupSshKeyCliValidationAndDryRun() throws Exception {
+    new ArgParser(new String[] { "--setup-ssh-key" }).validate();
+    new ArgParser(new String[] { "--setup-ssh-key", "--ssh-key", dir.resolve("k").toString(), "--ssh-port", "2222", "--strict-host-key" }).validate();
+    assertThrows(IllegalArgumentException.class, () -> new ArgParser(new String[] { "--setup-ssh-key", "--remote" }).validate());
+    assertThrows(IllegalArgumentException.class, () -> new ArgParser(new String[] { "--setup-ssh-key", "--pase", "echo hi" }).validate());
+    assertThrows(IllegalArgumentException.class, () -> new ArgParser(new String[] { "--setup-ssh-key", "--project", "." }).validate());
+
+    Path target = dir.resolve("dryrun_key");
+    int rc = MasterCompiler.run("--setup-ssh-key", "--ssh-key", target.toString(), "--password-command", "exit 99", "--dry-run");
+    assertEquals(0, rc);
+    assertFalse(Files.exists(target), "--dry-run must not generate a key");
+    assertTrue(SshMcpProxy.isSecret("mc_ibmi_ed25519"));
+    assertTrue(SshMcpProxy.isSecret("keys/mc_ibmi_ci"));
+  }
+
+  @Test
+  void generateKeyAndDeriveMissingPubWithSshKeygen() throws Exception {
+    org.junit.jupiter.api.Assumptions.assumeTrue(SshKeySetup.supportsEd25519());
+    Process check = new ProcessBuilder("ssh-keygen", "-V").redirectErrorStream(true).start();
+    check.waitFor();
+
+    File keyFile = dir.resolve("sub").resolve("mc_ibmi_ed25519").toFile();
+    SshKeySetup.generateKey(keyFile, "pub400.com");
+    assertTrue(keyFile.isFile());
+    assertTrue(new File(keyFile.getPath() + ".pub").isFile());
+
+    new SshTarget.Key(keyFile.getPath(), "--ssh-key", true).validateExplicit();
+    SshKeySetup.PublicKey fromPub = SshKeySetup.loadOrDerivePublicKey(keyFile);
+    assertEquals("ssh-ed25519", fromPub.type);
+    assertTrue(fromPub.fingerprint.startsWith("SHA256:"), fromPub.fingerprint);
+
+    /* Delete .pub and verify derivation via ssh-keygen -y produces the same key without touching private key */
+    byte[] privateBefore = Files.readAllBytes(keyFile.toPath());
+    assertTrue(new File(keyFile.getPath() + ".pub").delete());
+    SshKeySetup.PublicKey derived = SshKeySetup.loadOrDerivePublicKey(keyFile);
+    assertEquals(fromPub.identity(), derived.identity());
+    assertEquals(fromPub.fingerprint, derived.fingerprint);
+    assertArrayEquals(privateBefore, Files.readAllBytes(keyFile.toPath()));
+  }
+
+  @Test
+  void mergeAuthorizedKeysPreservesContentOptionsAndMissingLf() {
+    String blob = Base64.getEncoder().encodeToString("0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8));
+    String otherBlob = Base64.getEncoder().encodeToString("fedcba9876543210fedcba9876543210".getBytes(StandardCharsets.UTF_8));
+    SshKeySetup.PublicKey pub = SshKeySetup.parsePublicKeyLine("ssh-ed25519 " + blob + " mc@pub400");
+    assertNotNull(pub);
+
+    /* Empty authorized_keys */
+    SshKeySetup.MergeResult empty = SshKeySetup.mergeAuthorizedKeys("", pub);
+    assertFalse(empty.alreadyPresent);
+    assertEquals("ssh-ed25519 " + blob + " mc@pub400\n", empty.content);
+
+    /* Existing content without trailing LF and with comment + other key */
+    String existingNoLf = "# keep this comment\nssh-ed25519 " + otherBlob + " other@host";
+    SshKeySetup.MergeResult appended = SshKeySetup.mergeAuthorizedKeys(existingNoLf, pub);
+    assertFalse(appended.alreadyPresent);
+    assertEquals(existingNoLf + "\nssh-ed25519 " + blob + " mc@pub400\n", appended.content);
+
+    /* Duplicate with different comment */
+    String sameKeyDiffComment = "ssh-ed25519 " + blob + " old-comment\n";
+    SshKeySetup.MergeResult dup = SshKeySetup.mergeAuthorizedKeys(sameKeyDiffComment, pub);
+    assertTrue(dup.alreadyPresent);
+    assertFalse(dup.hadOptions);
+    assertEquals(sameKeyDiffComment, dup.content);
+
+    /* Duplicate with OpenSSH restrictions (quoted spaces in command=) must NOT add an unrestricted copy */
+    String restricted = "from=\"10.0.0.1\",command=\"/bin/echo \\\"hi there\\\"\",no-pty ssh-ed25519 " + blob + " restricted-ci\n";
+    SshKeySetup.MergeResult dupRestricted = SshKeySetup.mergeAuthorizedKeys(restricted, pub);
+    assertTrue(dupRestricted.alreadyPresent);
+    assertTrue(dupRestricted.hadOptions);
+    assertEquals(restricted, dupRestricted.content);
+  }
+
+  @Test
+  void decodeAuthorizedKeysRejectsEbcdicBomAndBinary() {
+    assertEquals("", SshKeySetup.decodeAuthorizedKeys(new byte[0], "authorized_keys"));
+    assertEquals("ssh-ed25519 AAAA\n",
+        SshKeySetup.decodeAuthorizedKeys("ssh-ed25519 AAAA\n".getBytes(StandardCharsets.UTF_8), "authorized_keys"));
+
+    /* UTF-8 BOM refused */
+    assertThrows(IllegalStateException.class, () -> SshKeySetup.decodeAuthorizedKeys(
+        new byte[] { (byte) 0xEF, (byte) 0xBB, (byte) 0xBF, 'a', '\n' }, "authorized_keys"));
+
+    /* EBCDIC bytes (e.g. CCSID 37 "ssh-ed25519\n" with 0xA2 0xA2 0x88 ... 0x15) refused */
+    assertThrows(IllegalStateException.class, () -> SshKeySetup.decodeAuthorizedKeys(
+        new byte[] { (byte) 0xA2, (byte) 0xA2, (byte) 0x88, 0x60, (byte) 0x85, (byte) 0x84, 0x15 }, "authorized_keys"));
+
+    /* NUL byte refused */
+    assertThrows(IllegalStateException.class, () -> SshKeySetup.decodeAuthorizedKeys(
+        new byte[] { 'a', 0, 'b' }, "authorized_keys"));
   }
 }

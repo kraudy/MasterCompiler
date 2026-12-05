@@ -61,9 +61,11 @@ public final class SshTarget implements AutoCloseable {
   /* One-time setup hint when SSH signed on with a password instead of an SSH key */
   static String passwordRecommendation(String host, int port, String user) {
     return "SSH signed on with a password. For CI and unattended runs, prefer a dedicated SSH key:\n"
+        + "  Quick setup: java -jar MasterCompiler.jar --setup-ssh-key   (add --ssh-key <path> for a dedicated CI key)\n"
+        + "  Or manually:\n"
         + "  1. Create a key: ssh-keygen -t ed25519 -f ~/.ssh/ibmi_ed25519   (on Java 8-14 use -t ecdsa or -t rsa; Ed25519 needs Java 15+)\n"
         + "  2. Append ~/.ssh/ibmi_ed25519.pub to ~/.ssh/authorized_keys on the IBM i (ASCII/UTF-8, LF)\n"
-        + "  3. Permissions on the IBM i (StrictModes): chmod 755 ~ && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys\n"
+        + "  3. Permissions on the IBM i (StrictModes): home not group/world-writable (e.g. 755), ~/.ssh 700, ~/.ssh/authorized_keys 600\n"
         + "  4. Pass --ssh-key ~/.ssh/ibmi_ed25519 or set IBMI_SSH_KEY=~/.ssh/ibmi_ed25519 (in GitHub Actions, write the secret to $RUNNER_TEMP/ibmi_key with chmod 600; use a dedicated key for CI).";
   }
 
@@ -358,6 +360,16 @@ public final class SshTarget implements AutoCloseable {
   public synchronized SftpATTRS stat(String remote) throws Exception {
     try {
       return sftp().stat(remote);
+    } catch (SftpException e) {
+      if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) return null;
+      throw e;
+    }
+  }
+
+  /* Like stat, without following symbolic links */
+  public synchronized SftpATTRS lstat(String remote) throws Exception {
+    try {
+      return sftp().lstat(remote);
     } catch (SftpException e) {
       if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) return null;
       throw e;

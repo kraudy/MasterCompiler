@@ -1797,7 +1797,7 @@ public class SshMcpProxy {
     String name = parts[parts.length - 1].toLowerCase(java.util.Locale.ROOT);
     if (name.equals(".env") || name.startsWith(".env.") || name.equals(".netrc") || name.equals("known_hosts")
         || name.startsWith("id_rsa") || name.startsWith("id_dsa") || name.startsWith("id_ecdsa")
-        || name.startsWith("id_ed25519")) return true;
+        || name.startsWith("id_ed25519") || name.startsWith("mc_ibmi_")) return true;
     for (String extension : new String[] { ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".ppk" }) {
       if (name.endsWith(extension)) return true;
     }

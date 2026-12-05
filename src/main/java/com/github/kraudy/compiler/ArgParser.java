@@ -51,6 +51,7 @@ public class ArgParser {
     SSH           (null, "ssh",          Kind.FLAG,  "With --mcp: reach the IBM i over SSH (like Code for IBM i) and run MC there"),
     SSH_PORT      (null, "ssh-port",     Kind.VALUE, "SSH port; wins over the Code for IBM i connection's port and IBMI_SSH_PORT (default 22). With --mcp or --setup-vscode it implies --ssh"),
     SSH_KEY       (null, "ssh-key",      Kind.VALUE, "SSH private key file (publickey-only, no password fallback; wins over IBMI_SSH_KEY and Code for IBM i's key); IBMI_SSH_KEY is the same"),
+    SETUP_SSH_KEY (null, "setup-ssh-key", Kind.FLAG, "Generate (if missing) and install an SSH public key in ~/.ssh/authorized_keys on the IBM i, then verify publickey-only SSH"),
     PASE          (null, "pase",         Kind.VALUE, "Run a PASE shell command on the IBM i over SSH in an exclusive private workspace (no spec or remote Java needed), stream output live and exit with its exit code"),
     SEND          (null, "send",         Kind.VALUE, "With --pase: upload this local file into the workspace before running (repeatable; PASE scripts go with LF line ends, binaries byte for byte)"),
     GET           (null, "get",          Kind.VALUE, "With --pase: after exit 0, download this workspace-relative file to -o <dir> (repeatable; flat by basename, atomic write, preserves execute bit)"),
@@ -152,6 +153,10 @@ public class ArgParser {
   private static final Set<Option> PASE_ALLOWED = EnumSet.of(Option.PASE, Option.SEND, Option.GET, Option.OUTPUT,
       Option.TIMEOUT, Option.DRY_RUN, Option.CODE4I, Option.CONNECTION, Option.SSH_PORT, Option.SSH_KEY,
       Option.STRICT_HOST_KEY, Option.PASSWORD_STDIN, Option.PASSWORD_COMMAND, Option.VERBOSE);
+  /* The only options accepted with --setup-ssh-key */
+  private static final Set<Option> SETUP_SSH_KEY_ALLOWED = EnumSet.of(Option.SETUP_SSH_KEY, Option.SSH_KEY,
+      Option.DRY_RUN, Option.CODE4I, Option.CONNECTION, Option.SSH_PORT, Option.STRICT_HOST_KEY,
+      Option.PASSWORD_STDIN, Option.PASSWORD_COMMAND, Option.VERBOSE);
 
   private static final Map<String, Option> SHORT_OPTIONS;
   private static final Map<String, Option> LONG_OPTIONS;
@@ -209,6 +214,7 @@ public class ArgParser {
   private boolean ssh;
   private int sshPort;  // 0: not given
   private String sshKey;
+  private boolean setupSshKey;
   private String pase;
   private final List<String> sends = new ArrayList<String>();
   private final List<String> gets = new ArrayList<String>();
@@ -366,6 +372,7 @@ public class ArgParser {
       case SETUP_VSCODE:  setupVscode = true; break;
       case PRINT:         print = true; break;
       case SSH:           ssh = true; break;
+      case SETUP_SSH_KEY: setupSshKey = true; break;
       case REMOTE:
       case SSH_BUILD:     remote = true; break;
       case DOCTOR:
@@ -561,6 +568,14 @@ public class ArgParser {
         throw new IllegalArgumentException("--pase does not take " + names(extra) + "; allowed options: " + names(PASE_ALLOWED));
       }
       PaseRun.Plan.of(this);
+      return;
+    }
+    if (setupSshKey) {
+      Set<Option> extra = EnumSet.copyOf(given);
+      extra.removeAll(SETUP_SSH_KEY_ALLOWED);
+      if (!extra.isEmpty()) {
+        throw new IllegalArgumentException("--setup-ssh-key does not take " + names(extra) + "; allowed options: " + names(SETUP_SSH_KEY_ALLOWED));
+      }
       return;
     }
     if (doctor) {
@@ -914,6 +929,11 @@ public class ArgParser {
   /** {@code --ssh-key}, or null when not given. */
   public String getSshKey() {
     return sshKey;
+  }
+
+  /** {@code --setup-ssh-key}: generate (if needed) and install an SSH public key on the IBM i. */
+  public boolean isSetupSshKey() {
+    return setupSshKey;
   }
 
   /** {@code --pase}: PASE shell command to run over SSH, or null. */

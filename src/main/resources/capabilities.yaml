@@ -366,10 +366,10 @@ areas:
         needs: [connection problem, cannot connect, ssh fails, diagnose connection]
         cli: "--doctor"
       - id: ssh-key
-        what: authenticate SSH with an explicit private key (CI, no password)
-        needs: [ssh key, publickey auth, IBMI_SSH_KEY, no password ssh, github actions ssh key, clave ssh]
-        cli: "--ssh-key ~/.ssh/ibmi_ed25519"
-        limits: "IBMI_SSH_KEY or --ssh-key is publickey-only (no fallback to password, no password prompts; fails fast if the file is missing or encrypted). Ed25519 requires Java 15+ (use Java 17/21 in CI, or ECDSA/RSA on Java 8-14). When SSH signs on with a password instead, MC prints a one-time setup guide."
+        what: set up or use an explicit SSH private key (CI, no password)
+        needs: [ssh key, setup ssh key, install ssh key, authorized_keys, publickey auth, IBMI_SSH_KEY, no password ssh, github actions ssh key, clave ssh, instalar clave ssh]
+        cli: "--setup-ssh-key (--ssh-key ~/.ssh/mc_ibmi_ed25519)"
+        limits: "--setup-ssh-key reuses an existing key or generates a dedicated Ed25519 key via ssh-keygen (Java 15+), checks IBM i $HOME StrictModes and authorized_keys encoding (never overwrites keys, drops options or corrupts EBCDIC), installs the public key atomically and verifies publickey-only exec + SFTP. IBMI_SSH_KEY or --ssh-key is publickey-only (no fallback to password, fails fast if missing or encrypted)."
       - id: setup
         what: set up a client (VS Code, Claude Code, Codex) and skills
         needs: [setup vscode, install skills, mcp.json, configure copilot]

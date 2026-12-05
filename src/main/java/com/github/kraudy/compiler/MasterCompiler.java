@@ -1406,14 +1406,24 @@ public class MasterCompiler{
         return RpcChannel.client(parser);
       }
 
-      /* --pase --dry-run ends before touching stdin, password commands or SSH */
+      /* --pase --dry-run and --setup-ssh-key --dry-run end before touching stdin, password commands or SSH */
       if (parser.getPase() != null && parser.isDryRun()) {
         System.out.print(PaseRun.dryRun(parser));
+        return exitCode;
+      }
+      if (parser.isSetupSshKey() && parser.isDryRun()) {
+        System.out.print(SshKeySetup.dryRun(parser));
         return exitCode;
       }
 
       SshTarget.strictHostKey = parser.isStrictHostKey();
       Passwords.init(parser);
+
+      /* Explicitly generate (if missing), install and verify an SSH key on the IBM i */
+      if (parser.isSetupSshKey()) {
+        quietLogs(parser.isVerbose());
+        return SshKeySetup.run(parser);
+      }
 
       /* One PASE shell command over SSH in an exclusive private workspace (no spec or remote Java needed) */
       if (parser.getPase() != null) {

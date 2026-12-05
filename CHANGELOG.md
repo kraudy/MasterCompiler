@@ -3,6 +3,23 @@
 What changed in each release, for people updating MasterCompiler (MC) and for agents reading the setup guide.
 Download any release from https://github.com/kraudy/MasterCompiler/releases.
 
+## v0.3.60
+
+- New CLI mode `--setup-ssh-key [--ssh-key <path>] [--dry-run]`: explicitly sets up SSH publickey authentication on
+  IBM i PASE when no key is installed yet (ordinary connections remain unchanged and now point to `--setup-ssh-key`
+  when signing on with a password).
+  - Reuses an existing private key at `--ssh-key` / `IBMI_SSH_KEY` / `~/.ssh/mc_ibmi_ed25519` (never overwrites;
+    derives `.pub` via `ssh-keygen -y` if missing), or generates a new dedicated Ed25519 key via `ssh-keygen`
+    (checks Java 15+ support before generating).
+  - When the key already existed locally, tests one publickey-only login first so idempotent re-runs need no password.
+  - Otherwise signs on once with the password, verifies real `$HOME` ownership and `StrictModes` permissions (refusing
+    group/world-writable homes without silently changing them), creates `~/.ssh` (`700`), locks against concurrent
+    installs, validates existing `~/.ssh/authorized_keys` is ASCII/UTF-8 (refusing to corrupt EBCDIC files), merges by
+    `(key type, blob)` while preserving comments and restricted options (`from=`, `command=`, `restrict`), writes
+    atomically with `chmod 600` + UTF-8 CCSID 1208, and verifies publickey-only `exec` + `SFTP` on a fresh session.
+  - Prints the private key path, SHA-256 fingerprint, and `--ssh-key` / `IBMI_SSH_KEY` usage (never prints the private
+    key). `SshMcpProxy.isSecret` also excludes `mc_ibmi_*` key filenames from sync.
+
 ## v0.3.59
 
 - New CLI mode `--pase '<cmd>'` (with repeatable `--send <file>`, repeatable `--get <relpath>`, `-o <dir>`,

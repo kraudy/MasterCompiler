@@ -82,7 +82,7 @@ it answers with the tool, its arguments, an example and whether MC covers the ne
 | Server and scripts | scripts and pipelines over one connection, exit codes | CLI `--rpc --batch --script steps.ndjson (--tool NAME --args-json '{...}', --confirm, --fail-fast, --socket)` |
 | Server and scripts | fewer sign-ons; a limit on them | CLI `--single-connection --max-sign-ons 4` |
 | Server and scripts | explain and test the connection | CLI `--doctor` |
-| Server and scripts | authenticate SSH with an explicit private key (CI, no password) | CLI `--ssh-key ~/.ssh/ibmi_ed25519` |
+| Server and scripts | set up or use an explicit SSH private key (CI, no password) | CLI `--setup-ssh-key (--ssh-key ~/.ssh/mc_ibmi_ed25519)` |
 | Server and scripts | set up a client (VS Code, Claude Code, Codex) and skills | CLI `--setup-vscode --project . (or --install-skills --agent claude)` |
 | Server and scripts | promote or deploy into a production library | not in MC: No promote tool: MC never writes into a protectedLibs library. To rebuild the same targets into another library: plan, then build, with curlib (and libl) for that call (other-library). To move the objects as built: download_object, then upload_file and RSTOBJ (restore-object); otherwise the shop's change management tool. |
 <!-- capabilities:end -->

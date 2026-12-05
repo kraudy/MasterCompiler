@@ -38,10 +38,13 @@ and the secret itself stays out of the chat, the command line, the repository an
 | (none) with an SSH key | leave the password out: MC signs on with the Code for IBM i connection's key, or `~/.ssh` keys when no password is set |
 
 **Setting up an SSH key (recommended over passwords for SSH / CI):**
-1. Generate a key (`ssh-keygen -t ed25519 -f ~/.ssh/ibmi_ed25519`; use a separate dedicated key for CI, and `-t ecdsa`/`-t rsa` on Java 8–14).
-2. Append the `.pub` line to `~/.ssh/authorized_keys` on the IBM i (ASCII/UTF-8, LF line endings).
-3. Ensure `StrictModes` permissions on the IBM i: home directory `755` (not group/world-writable), `~/.ssh` `700`, `~/.ssh/authorized_keys` `600`.
-4. Point MC at the private key with `IBMI_SSH_KEY=~/.ssh/ibmi_ed25519` or `--ssh-key ~/.ssh/ibmi_ed25519` (in GitHub Actions, write the secret to `$RUNNER_TEMP/ibmi_key` with `chmod 600`). When SSH connects with a password instead, MC prints these steps once and the agent should suggest switching to a key.
+- Fastest path (explicitly checks if a key already exists, generates a dedicated Ed25519 key with `ssh-keygen` if not, checks IBM i `StrictModes`, installs the public key into `~/.ssh/authorized_keys` without losing existing entries/options, and verifies publickey-only `exec` + `SFTP`):
+  `java -jar ~/tools/MasterCompiler.jar --setup-ssh-key` (add `--ssh-key ~/.ssh/ibmi_ci_ed25519` for a separate dedicated CI key, or `--dry-run` to preview).
+- Or manually:
+  1. Generate a key (`ssh-keygen -t ed25519 -f ~/.ssh/ibmi_ed25519`; use a separate dedicated key for CI, and `-t ecdsa`/`-t rsa` on Java 8–14).
+  2. Append the `.pub` line to `~/.ssh/authorized_keys` on the IBM i (ASCII/UTF-8, LF line endings).
+  3. Ensure `StrictModes` permissions on the IBM i: home directory not group/world-writable (e.g. `755`), `~/.ssh` `700`, `~/.ssh/authorized_keys` `600`.
+  4. Point MC at the private key with `IBMI_SSH_KEY=~/.ssh/ibmi_ed25519` or `--ssh-key ~/.ssh/ibmi_ed25519` (in GitHub Actions, write the secret to `$RUNNER_TEMP/ibmi_key` with `chmod 600`). When SSH connects with a password instead, MC prints this recommendation once and the agent should suggest running `--setup-ssh-key`.
 
 Prefer the command (a keyring) over the file. Do not put `IBMI_PASSWORD=<the password>` in a config file, and do not
 ask the user to type it to you. If the user has neither, tell them to create the file themselves
