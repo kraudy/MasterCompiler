@@ -248,7 +248,7 @@ final class FileUpload {
         || lower.endsWith(".part") || lower.endsWith(".old"));
   }
 
-  private static boolean isText(String name) {
+  static boolean isText(String name) {
     return TEXT.contains(kind(name));
   }
 

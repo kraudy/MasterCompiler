@@ -411,11 +411,12 @@ final class ObjectDownload {
   /* Exit code: 0 when every object came down */
   static int run(ArgParser parser) throws Exception {
     List<Item> items = parse(parser.getDownload());
-    SignOnGuard.Target target = MasterCompiler.signOnTarget(parser, new File("."));
-    if (target == null) throw new IllegalArgumentException("--download brings objects to this PC over SSH; on the IBM i itself use SAVOBJ");
     Code4iConfig code4i = MasterCompiler.code4i(parser);
+    SshTarget.Key key = SshTarget.Key.of(parser, code4i);
+    key.validateExplicit();
+    SignOnGuard.Target target = MasterCompiler.sshSignOnTarget(parser, new File("."), code4i, key);
+    if (target == null) throw new IllegalArgumentException("--download brings objects to this PC over SSH; on the IBM i itself use SAVOBJ");
     SshTarget.Port port = SshTarget.Port.of(parser, code4i);
-    String key = code4i != null ? code4i.privateKeyPath : null;
     String workLibrary = parser.getCurlib() != null ? parser.getCurlib().trim().toUpperCase(Locale.ROOT)
         : code4i != null && code4i.currentLibrary != null ? code4i.currentLibrary.toUpperCase(Locale.ROOT) : WORK_LIBRARY;
     if (!NAME.matcher(workLibrary).matches()) throw new IllegalArgumentException("--curlib is not a library name: " + workLibrary);
@@ -428,6 +429,7 @@ final class ObjectDownload {
       logger.error(blocked.getMessage());
       return 1;
     }
+    ssh.warnIfPassword();
     int failed = 0;
     try {
       for (Item item : items) {

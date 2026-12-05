@@ -53,7 +53,8 @@ final class SignOnGuard {
   }
 
   private static File file = new File(".mc/auth-blocked.json");
-  private static final Map<String, String> failedHere = new LinkedHashMap<String, String>();  // host user: the message
+  private static final Map<String, String> failedHere = new LinkedHashMap<String, String>();  // host user: password rejection message
+  private static final Map<String, String> hardHere = new LinkedHashMap<String, String>();    // host user: disabled/expired message
   private static final Map<String, ObjectNode> states = new LinkedHashMap<String, ObjectNode>();  // connection name: status
 
   /* A connection that signs on with a password: who, where, and the password it would send */
@@ -133,24 +134,32 @@ final class SignOnGuard {
 
   /* Before a try: refuse when this process saw a rejection, or the same password (or a disabled profile) is on file */
   static synchronized void check(Target target) {
-    String here = failedHere.get(target.key());
-    if (here != null) throw new Blocked(here);
+    String hardMsg = hardHere.get(target.key());
+    if (hardMsg != null) throw new Blocked(hardMsg);
+    boolean keyOnly = target.password.isEmpty();
+    if (!keyOnly) {
+      String here = failedHere.get(target.key());
+      if (here != null) throw new Blocked(here);
+    }
     ObjectNode entry = (ObjectNode) read().get(target.key());
     if (entry == null) return;
     String message = null;
     if (entry.path("hard").asBoolean(false)) {
       message = hardMessage(target, entry.path("code").asText(), entry.path("time").asText());
-    } else if (hash(target.password, entry.path("salt").asText()).equals(entry.path("hash").asText())) {
+      hardHere.put(target.key(), message);
+    } else if (!keyOnly && hash(target.password, entry.path("salt").asText()).equals(entry.path("hash").asText())) {
       message = "This is the same password " + target.name + " rejected on " + entry.path("time").asText() + " ("
           + entry.path("code").asText() + "): MasterCompiler did not sign on, so the profile was not disabled. "
           + reset(target);
+      failedHere.put(target.key(), message);
     }
     if (message == null) {
-      logger.info("{}: a different password than the one rejected on {}: one sign-on attempt", target.name,
-          entry.path("time").asText());
+      if (!keyOnly) {
+        logger.info("{}: a different password than the one rejected on {}: one sign-on attempt", target.name,
+            entry.path("time").asText());
+      }
       return;
     }
-    failedHere.put(target.key(), message);
     state(target, "auth-failed", message);
     throw new Blocked(message);
   }
@@ -170,7 +179,8 @@ final class SignOnGuard {
         : "IBM i rejected the password for " + target.user + "@" + target.name + " (" + code + "). MasterCompiler "
           + "stopped signing on to " + target.name + " so the profile is not disabled (QMAXSIGN). " + reset(target);
     logger.error("{} ({})", message, e.getMessage());
-    failedHere.put(target.key(), message);
+    if (hard) hardHere.put(target.key(), message);
+    else failedHere.put(target.key(), message);
     state(target, "auth-failed", message);
 
     ObjectNode all = read();
@@ -201,13 +211,23 @@ final class SignOnGuard {
   }
 
   private static synchronized void succeeded(Target target) {
-    failedHere.remove(target.key());
     state(target, "connected", null);
+    /* Key-only SSH sign-on does not validate or clear a previously rejected password */
+    if (target.password.isEmpty()) return;
+    failedHere.remove(target.key());
+    hardHere.remove(target.key());
     ObjectNode all = read();
     if (all.remove(target.key()) != null) {
       write(all);
       logger.info("{}: signed on, the earlier password rejection is cleared", target.name);
     }
+  }
+
+  /* Test hook: reset in-memory state between unit tests */
+  static synchronized void resetForTest() {
+    failedHere.clear();
+    hardHere.clear();
+    states.clear();
   }
 
   /* Status of every connection seen in this run: name, host, user, state, since, error */

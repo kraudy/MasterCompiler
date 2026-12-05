@@ -1240,17 +1240,23 @@ public class MasterCompiler{
     return typed != null ? typed : "";
   }
 
-  /* Who signs on with a password, for SignOnGuard: the Code for IBM i connection, else .env / IBMI_*; null on the IBM i itself */
-  static SignOnGuard.Target signOnTarget(ArgParser parser, java.io.File project) throws Exception {
+  /* Who signs on over SSH: skips password lookup when an explicit SSH key (--ssh-key / IBMI_SSH_KEY) is configured */
+  static SignOnGuard.Target sshSignOnTarget(ArgParser parser, java.io.File project, Code4iConfig code4i, SshTarget.Key key) throws Exception {
     if (IBMiDotEnv.isIBMi()) return null;
     SignOnGuard.project(project);
-    Code4iConfig code4i = code4i(parser);
     if (code4i != null) {
-      return new SignOnGuard.Target(code4i.name, code4i.host, code4i.username, Passwords.get(code4i.username + "@" + code4i.host));
+      String password = key != null && key.explicit ? "" : Passwords.get(code4i.username + "@" + code4i.host);
+      return new SignOnGuard.Target(code4i.name, code4i.host, code4i.username, password);
     }
     io.github.cdimascio.dotenv.Dotenv env = IBMiDotEnv.getDotEnv();
     requireHostAndUser(env);
-    return new SignOnGuard.Target(null, env.get("IBMI_HOSTNAME", ""), env.get("IBMI_USERNAME", ""), dotenvPassword(env));
+    String password = key != null && key.explicit ? "" : dotenvPassword(env);
+    return new SignOnGuard.Target(null, env.get("IBMI_HOSTNAME", ""), env.get("IBMI_USERNAME", ""), password);
+  }
+
+  /* Who signs on with a password, for SignOnGuard: the Code for IBM i connection, else .env / IBMI_*; null on the IBM i itself */
+  static SignOnGuard.Target signOnTarget(ArgParser parser, java.io.File project) throws Exception {
+    return sshSignOnTarget(parser, project, code4i(parser), SshTarget.Key.NONE);
   }
 
   /* Neither --code4i nor IBMI_HOSTNAME / IBMI_USERNAME: one line, as --doctor says it, before any password is asked */
@@ -1354,8 +1360,8 @@ public class MasterCompiler{
       }
       debug = parser.isDebug();
       verbose = parser.isVerbose() && !parser.isMcp();  // the MCP server shows its own in status
-      /* --batch: nobody to answer a dialog or a prompt; "-" outputs: stdout carries the data alone, logs go to stderr */
-      if (parser.isBatch()) {
+      /* --batch / --pase: nobody to answer a dialog or a prompt; "-" outputs: stdout carries the data alone, logs go to stderr */
+      if (parser.isBatch() || parser.getPase() != null) {
         System.setProperty("java.awt.headless", "true");
         SecretPrompt.noPrompts();
       }
@@ -1400,8 +1406,20 @@ public class MasterCompiler{
         return RpcChannel.client(parser);
       }
 
+      /* --pase --dry-run ends before touching stdin, password commands or SSH */
+      if (parser.getPase() != null && parser.isDryRun()) {
+        System.out.print(PaseRun.dryRun(parser));
+        return exitCode;
+      }
+
       SshTarget.strictHostKey = parser.isStrictHostKey();
       Passwords.init(parser);
+
+      /* One PASE shell command over SSH in an exclusive private workspace (no spec or remote Java needed) */
+      if (parser.getPase() != null) {
+        quietLogs(parser.isVerbose());
+        return PaseRun.run(parser);
+      }
 
       /* What the connection is, and what works: SSH, host servers (no password printed) */
       if (parser.isDoctor()) {

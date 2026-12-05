@@ -34,10 +34,11 @@ final class Passwords {
 
   private Passwords() {}
 
-  /* Called once after the arguments were validated: reads --password-stdin, and a prompt is only for non-MCP runs */
+  /* Called once after the arguments were validated: reads --password-stdin, and a prompt is only for interactive non-MCP runs */
   static synchronized void init(ArgParser parser) throws Exception {
-    prompting = !parser.isMcp() && !parser.isBatch();
-    batch = parser.isBatch();
+    boolean nonInteractive = parser.isBatch() || parser.getPase() != null;
+    prompting = !parser.isMcp() && !nonInteractive;
+    batch = nonInteractive;
     String env = System.getenv("IBMI_PASSWORD_COMMAND");
     commandLine = parser.getPasswordCommand() != null ? parser.getPasswordCommand() : env != null && !env.trim().isEmpty() ? env : null;
     commandOrigin = parser.getPasswordCommand() != null ? "--password-command" : "IBMI_PASSWORD_COMMAND";

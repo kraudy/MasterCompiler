@@ -85,23 +85,30 @@ final class ConnectionDoctor {
 
     SshTarget.Port port = SshTarget.Port.of(parser, code4i);
     found = new NextSteps.Known(host, user.toUpperCase(), code4i != null ? code4i.name : null, port.number);
-    String key = code4i != null && code4i.privateKeyPath != null && new File(code4i.privateKeyPath).isFile() ? code4i.privateKeyPath : null;
-    String password;
-    try {
-      password = Passwords.get(user + "@" + host);
-    } catch (IllegalArgumentException e) {
-      out.println("Password source   : " + e.getMessage());
-      return 1;
+    SshTarget.Key key = SshTarget.Key.of(parser, code4i);
+    String password = "";
+    String passwordSource = null;
+    if (!key.explicit) {
+      try {
+        password = Passwords.get(user + "@" + host);
+        if (password == null) password = "";
+      } catch (IllegalArgumentException e) {
+        out.println("Password source   : " + e.getMessage());
+        return 1;
+      }
+      passwordSource = Passwords.source() != null ? Passwords.source() : !password.isEmpty() ? "typed at the terminal" : null;
     }
-    String passwordSource = Passwords.source() != null ? Passwords.source() : password != null ? "typed at the terminal" : null;
 
     out.println("Connection source : " + source);
     out.println("Host / user       : " + host + " / " + user.toUpperCase());
     out.println("SSH port          : " + port.number + " (" + port.origin + ")");
-    out.println("SSH auth          : " + (key != null ? "key " + key : passwordSource != null ? "password from " + passwordSource
+    out.println("SSH auth          : " + (key.explicit ? "key " + key.path + " (" + key.origin + ", publickey-only)"
+        : key.present() && new File(key.path).isFile() ? "key " + key.path + " (" + key.origin + ")"
+        : passwordSource != null ? "password from " + passwordSource
         : "keys in ~/.ssh (id_ed25519, id_ecdsa, id_rsa), no password"));
-    out.println("Host servers auth : " + (passwordSource != null ? "password from " + passwordSource : "no password available"));
-    if (Passwords.askpassNote() != null) out.println("Password note     : " + Passwords.askpassNote());
+    out.println("Host servers auth : " + (key.explicit ? "not tried (explicit SSH key: publickey-only)"
+        : passwordSource != null ? "password from " + passwordSource : "no password available"));
+    if (!key.explicit && Passwords.askpassNote() != null) out.println("Password note     : " + Passwords.askpassNote());
     out.println("Host key checking : " + (SshTarget.strictHostKey || System.getenv("IBMI_SSH_KNOWN_HOSTS") != null
         ? "strict (unknown keys refused)" : "accept-new (unknown keys trusted and recorded)"));
     String curlib = parser.getCurlib() != null ? parser.getCurlib() + " (--curlib)"
@@ -122,7 +129,10 @@ final class ConnectionDoctor {
 
     boolean sshUsable = ssh(out, parser, code4i, target, host, user, port, key);
     out.println();
-    boolean hostServersUsable = hostServers(out, target, host, user);
+    boolean hostServersUsable = key.explicit ? false : hostServers(out, target, host, user);
+    if (key.explicit) {
+      out.println("Host sign-on      : skipped (explicit SSH key via " + key.origin + "; host servers require a password)");
+    }
     out.println();
 
     if (sshUsable && hostServersUsable) {
@@ -142,7 +152,13 @@ final class ConnectionDoctor {
   }
 
   private static boolean ssh(PrintStream out, ArgParser parser, Code4iConfig code4i, SignOnGuard.Target target, String host,
-      String user, SshTarget.Port port, String key) {
+      String user, SshTarget.Port port, SshTarget.Key key) {
+    try {
+      key.validateExplicit();
+    } catch (IllegalArgumentException e) {
+      out.println("SSH key           : invalid: " + e.getMessage());
+      return false;
+    }
     String tcp = tcp(host, port.number);
     out.println("SSH TCP " + port.number + "      : " + (tcp == null ? "open" : "closed (" + tcp + ")"));
     if (tcp != null) {
@@ -152,13 +168,16 @@ final class ConnectionDoctor {
     SshTarget ssh = null;
     try {
       ssh = SignOnGuard.signOn(target, () -> SshTarget.connect(host, port.number, user, target.password, key));
-      out.println("SSH sign-on       : ok");
+      out.println("SSH sign-on       : ok (" + (ssh.usedPassword() ? "password" : "publickey") + ")");
+      if (ssh.usedPassword()) {
+        out.println("  SSH key tip     : " + SshTarget.passwordRecommendation(host, port.number, user).replace("\n", "\n                    "));
+      }
       out.println("  $HOME           : " + ssh.exec("echo $HOME").trim());
       out.println("  pwd             : " + ssh.exec("pwd").trim());
       try {
         out.println("  java            : " + SshMcpProxy.checkRemoteJava(ssh) + " (ok)");
       } catch (IllegalStateException noJava) {
-        out.println("  java            : " + noJava.getMessage());
+        out.println("  java            : " + noJava.getMessage() + " (--pase and --download still work without Java on the IBM i)");
         return false;
       }
       return true;

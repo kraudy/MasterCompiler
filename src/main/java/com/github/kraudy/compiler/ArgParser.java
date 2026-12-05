@@ -50,6 +50,11 @@ public class ArgParser {
     MASK_COLUMNS  (null, "mask-columns", Kind.VALUE, "With --read-only: columns (comma-separated) sql shows masked and copy_rows must replace"),
     SSH           (null, "ssh",          Kind.FLAG,  "With --mcp: reach the IBM i over SSH (like Code for IBM i) and run MC there"),
     SSH_PORT      (null, "ssh-port",     Kind.VALUE, "SSH port; wins over the Code for IBM i connection's port and IBMI_SSH_PORT (default 22). With --mcp or --setup-vscode it implies --ssh"),
+    SSH_KEY       (null, "ssh-key",      Kind.VALUE, "SSH private key file (publickey-only, no password fallback; wins over IBMI_SSH_KEY and Code for IBM i's key); IBMI_SSH_KEY is the same"),
+    PASE          (null, "pase",         Kind.VALUE, "Run a PASE shell command on the IBM i over SSH in an exclusive private workspace (no spec or remote Java needed), stream output live and exit with its exit code"),
+    SEND          (null, "send",         Kind.VALUE, "With --pase: upload this local file into the workspace before running (repeatable; PASE scripts go with LF line ends, binaries byte for byte)"),
+    GET           (null, "get",          Kind.VALUE, "With --pase: after exit 0, download this workspace-relative file to -o <dir> (repeatable; flat by basename, atomic write, preserves execute bit)"),
+    TIMEOUT       (null, "timeout",      Kind.VALUE, "With --pase: max run time in seconds enforced on the IBM i (default 900, 0 = none; exits 124 on timeout)"),
     REMOTE        (null, "remote",       Kind.FLAG,  "Build over SSH: upload MC and the --project folder, run the build on the IBM i and stream its output (no host servers needed)"),
     SSH_BUILD     (null, "ssh-build",    Kind.FLAG,  "Same as --remote"),
     DOCTOR        (null, "doctor",       Kind.FLAG,  "Explain and test the connection (where it comes from, SSH, host servers, libraries); never prints the password"),
@@ -143,6 +148,10 @@ public class ArgParser {
   /* Options whose value may be "-": stdin or stdout (Stdio) */
   private static final Set<Option> DASH_VALUES = EnumSet.of(Option.JSON, Option.SQL, Option.CALL_PARAMS,
       Option.OUTPUT, Option.ARGS_FILE, Option.SCRIPT);
+  /* The only options accepted with --pase */
+  private static final Set<Option> PASE_ALLOWED = EnumSet.of(Option.PASE, Option.SEND, Option.GET, Option.OUTPUT,
+      Option.TIMEOUT, Option.DRY_RUN, Option.CODE4I, Option.CONNECTION, Option.SSH_PORT, Option.SSH_KEY,
+      Option.STRICT_HOST_KEY, Option.PASSWORD_STDIN, Option.PASSWORD_COMMAND, Option.VERBOSE);
 
   private static final Map<String, Option> SHORT_OPTIONS;
   private static final Map<String, Option> LONG_OPTIONS;
@@ -199,6 +208,11 @@ public class ArgParser {
   private String protectedLibs;  // --protected-libs as typed
   private boolean ssh;
   private int sshPort;  // 0: not given
+  private String sshKey;
+  private String pase;
+  private final List<String> sends = new ArrayList<String>();
+  private final List<String> gets = new ArrayList<String>();
+  private int timeout = -1;  // -1: default (900 s)
   private boolean remote;
   private boolean doctor;
   private boolean passwordStdin;
@@ -497,6 +511,23 @@ public class ArgParser {
         }
         if (sshPort < 1 || sshPort > 65535) throw new IllegalArgumentException("--ssh-port needs a port from 1 to 65535: " + value);
         break;
+      case SSH_KEY:
+        if (value.trim().isEmpty()) throw new IllegalArgumentException("--ssh-key needs a key file path");
+        sshKey = value;
+        break;
+      case PASE:
+        if (pase != null) throw new IllegalArgumentException("--pase takes one command");
+        pase = value;
+        break;
+      case SEND:
+        sends.add(value);
+        break;
+      case GET:
+        gets.add(value);
+        break;
+      case TIMEOUT:
+        timeout = number(opt, value);
+        break;
       case CONNECTION:
         connection = value;
         code4i = true;
@@ -520,10 +551,22 @@ public class ArgParser {
    */
   public void validate() {
     if (validateScripting()) return;  // a --socket client: nothing else to check
+    if (pase == null && (!sends.isEmpty() || !gets.isEmpty() || timeout >= 0)) {
+      throw new IllegalArgumentException("--send, --get and --timeout go with --pase");
+    }
+    if (pase != null) {
+      Set<Option> extra = EnumSet.copyOf(given);
+      extra.removeAll(PASE_ALLOWED);
+      if (!extra.isEmpty()) {
+        throw new IllegalArgumentException("--pase does not take " + names(extra) + "; allowed options: " + names(PASE_ALLOWED));
+      }
+      PaseRun.Plan.of(this);
+      return;
+    }
     if (doctor) {
       if (mcp || setupVscode || remote || installSkills || version || importSelection != null || yamlFile != null
           || scanRoot != null || tobiRoot != null || push != null) {
-        throw new IllegalArgumentException("--doctor takes only --code4i, --connection, --ssh-port, --strict-host-key, "
+        throw new IllegalArgumentException("--doctor takes only --code4i, --connection, --ssh-port, --ssh-key, --strict-host-key, "
             + "--password-stdin, --password-command, --project, --libl, --curlib, -v");
       }
       return;
@@ -532,7 +575,7 @@ public class ArgParser {
       if (mcp || setupVscode || remote || installSkills || version || importSelection != null || yamlFile != null
           || scanRoot != null || tobiRoot != null || push != null || projectRoot != null || generateOnly) {
         throw new IllegalArgumentException("--download takes only LIB/OBJ[:TYPE...][,...], -o <folder>, --code4i, --connection, "
-            + "--ssh-port, --strict-host-key, --password-stdin, --password-command, --curlib, -v");
+            + "--ssh-port, --ssh-key, --strict-host-key, --password-stdin, --password-command, --curlib, -v");
       }
       /* --download runs first and returns: a --sql, --fetch or --call beside it would be dropped without a word
          (and the --sql read-only check would never run), so it is refused; run them as separate commands */
@@ -546,10 +589,10 @@ public class ArgParser {
     if (ssh && !mcp && !setupVscode && !remote) {
       throw new IllegalArgumentException("--ssh goes with --mcp (or --setup-vscode); to build over SSH use --remote");
     }
-    /* --ssh-port names SSH: with --mcp or --setup-vscode it means --ssh; elsewhere it is used where SSH is (--doctor,
-       --download, --remote) and ignored otherwise, as IBMI_SSH_PORT is */
-    if (sshPort != 0 && !ssh && !remote && (mcp || setupVscode)) {
-      if (hostServers) throw new IllegalArgumentException("--ssh-port is for SSH; it cannot be used with --host-servers");
+    /* --ssh-port / --ssh-key name SSH: with --mcp or --setup-vscode they mean --ssh; elsewhere they are used where SSH is
+       (--doctor, --download, --remote, --pase) and ignored otherwise, as IBMI_SSH_PORT is */
+    if ((sshPort != 0 || sshKey != null) && !ssh && !remote && (mcp || setupVscode)) {
+      if (hostServers) throw new IllegalArgumentException("--ssh-port / --ssh-key are for SSH; they cannot be used with --host-servers");
       ssh = true;
     }
     if (cleanRemote && !remote) {
@@ -868,6 +911,31 @@ public class ArgParser {
     return sshPort;
   }
 
+  /** {@code --ssh-key}, or null when not given. */
+  public String getSshKey() {
+    return sshKey;
+  }
+
+  /** {@code --pase}: PASE shell command to run over SSH, or null. */
+  public String getPase() {
+    return pase;
+  }
+
+  /** {@code --send}: local files to upload into the --pase workspace. */
+  public List<String> getSends() {
+    return Collections.unmodifiableList(sends);
+  }
+
+  /** {@code --get}: workspace-relative files to download after --pase exits 0. */
+  public List<String> getGets() {
+    return Collections.unmodifiableList(gets);
+  }
+
+  /** {@code --timeout} for --pase (seconds), or -1 for the default (900). */
+  public int getTimeout() {
+    return timeout;
+  }
+
   /** {@code --remote} / {@code --ssh-build}: build on the IBM i over SSH. */
   public boolean isRemote() {
     return remote;
@@ -947,15 +1015,17 @@ public class ArgParser {
    */
   public List<String> remoteArgs(String remoteProject) {
     java.util.Set<Option> local = java.util.EnumSet.of(Option.CODE4I, Option.CONNECTION, Option.SSH, Option.SSH_PORT,
-        Option.REMOTE, Option.SSH_BUILD, Option.PASSWORD_STDIN, Option.PASSWORD_COMMAND, Option.STRICT_HOST_KEY, Option.PROJECT,
-        Option.CLEAN_REMOTE, Option.JSON, Option.LOCAL_PROJECT);
+        Option.SSH_KEY, Option.REMOTE, Option.SSH_BUILD, Option.PASSWORD_STDIN, Option.PASSWORD_COMMAND, Option.STRICT_HOST_KEY,
+        Option.PROJECT, Option.CLEAN_REMOTE, Option.JSON, Option.LOCAL_PROJECT);
     List<String> out = new java.util.ArrayList<String>();
     for (int i = 0; i < args.length; i++) {
-      Option opt = args[i].startsWith("--") ? LONG_OPTIONS.get(args[i].substring(2))
-          : args[i].length() == 2 ? SHORT_OPTIONS.get(args[i].substring(1)) : null;
-      boolean value = opt != null && !opt.isFlag();
+      String raw = args[i];
+      int eq = raw.startsWith("--") ? raw.indexOf('=') : -1;
+      Option opt = raw.startsWith("--") ? LONG_OPTIONS.get(eq < 0 ? raw.substring(2) : raw.substring(2, eq))
+          : raw.length() == 2 ? SHORT_OPTIONS.get(raw.substring(1)) : null;
+      boolean value = opt != null && !opt.isFlag() && eq < 0;
       if (opt == null || !local.contains(opt)) {
-        out.add(args[i]);
+        out.add(raw);
         if (value && i + 1 < args.length) out.add(args[i + 1]);
       }
       if (value) i++;

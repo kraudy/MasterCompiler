@@ -2,12 +2,17 @@ package com.github.kraudy.compiler;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.Vector;
@@ -19,6 +24,7 @@ import com.jcraft.jsch.ChannelExec;
 import com.jcraft.jsch.ChannelSftp;
 import com.jcraft.jsch.JSch;
 import com.jcraft.jsch.JSchException;
+import com.jcraft.jsch.KeyPair;
 import com.jcraft.jsch.Session;
 import com.jcraft.jsch.SftpATTRS;
 import com.jcraft.jsch.SftpException;
@@ -37,12 +43,96 @@ public final class SshTarget implements AutoCloseable {
   private static final Logger logger = LoggerFactory.getLogger(SshTarget.class);
 
   private final Session session;
+  private final boolean passwordUsed;
   private ChannelSftp sftp;
   private final Set<String> knownDirs = new HashSet<String>();  // created or seen: no need to check again
   private volatile boolean privateDirs;  // folders MC creates are 700: MC's own copy, not a --push folder the user chose
 
-  private SshTarget(Session session) {
+  private SshTarget(Session session, boolean passwordUsed) {
     this.session = session;
+    this.passwordUsed = passwordUsed;
+  }
+
+  /* True when this SSH session actually authenticated by sending a password (not publickey) */
+  boolean usedPassword() {
+    return passwordUsed;
+  }
+
+  /* One-time setup hint when SSH signed on with a password instead of an SSH key */
+  static String passwordRecommendation(String host, int port, String user) {
+    return "SSH signed on with a password. For CI and unattended runs, prefer a dedicated SSH key:\n"
+        + "  1. Create a key: ssh-keygen -t ed25519 -f ~/.ssh/ibmi_ed25519   (on Java 8-14 use -t ecdsa or -t rsa; Ed25519 needs Java 15+)\n"
+        + "  2. Append ~/.ssh/ibmi_ed25519.pub to ~/.ssh/authorized_keys on the IBM i (ASCII/UTF-8, LF)\n"
+        + "  3. Permissions on the IBM i (StrictModes): chmod 755 ~ && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys\n"
+        + "  4. Pass --ssh-key ~/.ssh/ibmi_ed25519 or set IBMI_SSH_KEY=~/.ssh/ibmi_ed25519 (in GitHub Actions, write the secret to $RUNNER_TEMP/ibmi_key with chmod 600; use a dedicated key for CI).";
+  }
+
+  /* Log the SSH key tip once per password-authenticated connection */
+  void warnIfPassword() {
+    if (passwordUsed) logger.warn(passwordRecommendation(session.getHost(), session.getPort(), session.getUserName()));
+  }
+
+  /* The SSH key and where it came from: --ssh-key, IBMI_SSH_KEY (both publickey-only), else Code for IBM i's key */
+  static final class Key {
+    static final Key NONE = new Key(null, null, false);
+
+    final String path;
+    final String origin;
+    final boolean explicit;  // --ssh-key or IBMI_SSH_KEY: publickey-only, never falls back to password
+
+    Key(String path, String origin, boolean explicit) {
+      this.path = path;
+      this.origin = origin;
+      this.explicit = explicit;
+    }
+
+    static Key of(ArgParser parser, Code4iConfig code4i) {
+      return of(parser != null ? parser.getSshKey() : null, System.getenv("IBMI_SSH_KEY"), code4i);
+    }
+
+    static Key of(String cliKey, String envKey, Code4iConfig code4i) {
+      if (cliKey != null && !cliKey.trim().isEmpty()) return new Key(cliKey.trim(), "--ssh-key", true);
+      if (envKey != null && !envKey.trim().isEmpty()) return new Key(envKey.trim(), "IBMI_SSH_KEY", true);
+      if (code4i != null && code4i.privateKeyPath != null && !code4i.privateKeyPath.trim().isEmpty()) {
+        return new Key(code4i.privateKeyPath.trim(), "Code for IBM i connection '" + code4i.name + "'", false);
+      }
+      return NONE;
+    }
+
+    boolean present() {
+      return path != null && !path.isEmpty();
+    }
+
+    /* Validate an explicit key locally before connecting: missing, unreadable, encrypted, or unsupported on this Java */
+    void validateExplicit() {
+      if (!explicit) return;
+      File file = new File(path);
+      if (!file.isFile() || !file.canRead()) {
+        throw new IllegalArgumentException("SSH key from " + origin + " does not exist or cannot be read: " + path);
+      }
+      KeyPair pair = null;
+      try {
+        JSch jsch = new JSch();
+        pair = KeyPair.load(jsch, file.getPath());
+        if (pair.isEncrypted()) {
+          throw new IllegalArgumentException("SSH key from " + origin + " is encrypted with a passphrase (" + path
+              + "): MasterCompiler does not yet support passphrase-protected keys. Use a dedicated unencrypted key for CI/MC.");
+        }
+        jsch.addIdentity(file.getPath());
+      } catch (IllegalArgumentException e) {
+        throw e;
+      } catch (Exception e) {
+        String msg = String.valueOf(e.getMessage());
+        if (msg.toLowerCase(Locale.ROOT).contains("ed25519") || msg.toLowerCase(Locale.ROOT).contains("eddsa")
+            || e.getCause() instanceof java.security.NoSuchAlgorithmException) {
+          throw new IllegalArgumentException("SSH key from " + origin + " (" + path + ") cannot be loaded on Java "
+              + System.getProperty("java.version") + " (Ed25519 requires Java 15+; use Java 17/21 or an ECDSA/RSA key): " + msg, e);
+        }
+        throw new IllegalArgumentException("SSH key from " + origin + " is not usable (" + path + "): " + msg, e);
+      } finally {
+        if (pair != null) pair.dispose();
+      }
+    }
   }
 
   /* user@host:port: which IBM i and profile this connection is */
@@ -101,9 +191,16 @@ public final class SshTarget implements AutoCloseable {
   }
 
   public static SshTarget connect(String host, int port, String user, String password, String privateKeyPath) throws Exception {
+    Key key = privateKeyPath != null && !privateKeyPath.trim().isEmpty() ? new Key(privateKeyPath.trim(), "SSH key", false) : Key.NONE;
+    return connect(host, port, user, password, key);
+  }
+
+  public static SshTarget connect(String host, int port, String user, String password, Key key) throws Exception {
+    Key resolved = key != null ? key : Key.NONE;
+    resolved.validateExplicit();
     for (int attempt = 0; ; attempt++) {
       try {
-        return connectOnce(host, port, user, password, privateKeyPath);
+        return connectOnce(host, port, user, resolved.explicit ? null : password, resolved);
       } catch (JSchException e) {
         if (!beforeSignOn(e)) throw e;
         if (attempt == RETRY_SECONDS.length) {
@@ -125,7 +222,7 @@ public final class SshTarget implements AutoCloseable {
         || text.contains("invalid server's version string") || text.contains("end of io stream");
   }
 
-  private static SshTarget connectOnce(String host, int port, String user, String password, String privateKeyPath) throws Exception {
+  private static SshTarget connectOnce(String host, int port, String user, String password, Key key) throws Exception {
     JSch jsch = new JSch();
     File sshDir = new File(System.getProperty("user.home"), ".ssh");
     String own = System.getenv("IBMI_SSH_KNOWN_HOSTS");
@@ -140,38 +237,45 @@ public final class SshTarget implements AutoCloseable {
     jsch.setKnownHosts(knownHosts.getPath());
 
     /*
-     * One sign-on per try (SignOnGuard): with a password and no key configured for the connection, no key from ~/.ssh
-     * is offered (each one is a failed attempt, and too many end the session); the password goes once, to whichever
-     * of password / keyboard-interactive comes first, and is never repeated
+     * Explicit key (--ssh-key / IBMI_SSH_KEY): publickey-only, never falls back to password or ~/.ssh keys.
+     * Otherwise, one sign-on per try (SignOnGuard): with a password and no key configured for the connection, no key
+     * from ~/.ssh is offered; without a password, ~/.ssh keys are tried.
      */
-    boolean hasPassword = password != null && !password.isEmpty();
-    boolean configuredKey = privateKeyPath != null && new File(privateKeyPath).isFile();
+    boolean hasPassword = !key.explicit && password != null && !password.isEmpty();
+    boolean configuredKey = key.present() && (key.explicit || new File(key.path).isFile());
     int keys = 0;
-    for (String key : configuredKey || !hasPassword ? keyCandidates(sshDir, privateKeyPath) : new ArrayList<String>()) {
-      try {
-        jsch.addIdentity(key);
-        keys++;
-      } catch (Exception e) {
-        logger.info("SSH key not usable, skipped: {} ({})", key, e.getMessage());
+    if (key.explicit) {
+      jsch.addIdentity(key.path);
+      keys = 1;
+    } else {
+      for (String candidate : configuredKey || !hasPassword ? keyCandidates(sshDir, key.path) : new ArrayList<String>()) {
+        try {
+          jsch.addIdentity(candidate);
+          keys++;
+        } catch (Exception e) {
+          logger.info("SSH key not usable, skipped: {} ({})", candidate, e.getMessage());
+        }
+        if (configuredKey) break;  // only the connection's own key
       }
-      if (configuredKey) break;  // only the connection's own key
     }
     if (keys == 0 && !hasPassword) {
-      throw new IllegalArgumentException("No SSH key found and IBMI_PASSWORD is not set: provide one of them for --ssh");
+      throw new IllegalArgumentException("No SSH key found and IBMI_PASSWORD is not set: provide --ssh-key / IBMI_SSH_KEY or a password");
     }
 
     Session session = jsch.getSession(user, host, port);
     session.setConfig("StrictHostKeyChecking", "ask");
     session.setConfig("FingerprintHash", "SHA256");
-    session.setConfig("PreferredAuthentications", keys == 0 ? "password,keyboard-interactive"
+    session.setConfig("PreferredAuthentications", key.explicit ? "publickey"
+        : keys == 0 ? "password,keyboard-interactive"
         : hasPassword ? "publickey,password,keyboard-interactive" : "publickey");
-    session.setUserInfo(new AcceptNewHosts(password, strict));
+    AcceptNewHosts userInfo = new AcceptNewHosts(hasPassword ? password : null, strict);
+    session.setUserInfo(userInfo);
     /* A link that stops answering (VPN drop, stuck firewall) ends the session after aliveSeconds() instead of hanging */
     session.setServerAliveInterval(ALIVE_INTERVAL_SECONDS * 1000);
     session.setServerAliveCountMax(aliveSeconds() / ALIVE_INTERVAL_SECONDS - 1);
     session.connect(30_000);
-    logger.info("SSH connected to {}@{}:{}", user, host, port);
-    return new SshTarget(session);
+    logger.info("SSH connected to {}@{}:{} ({})", user, host, port, userInfo.sent ? "password" : "publickey");
+    return new SshTarget(session, userInfo.sent);
   }
 
   private static List<String> keyCandidates(File sshDir, String explicit) {
@@ -186,20 +290,24 @@ public final class SshTarget implements AutoCloseable {
 
   /* Run a PASE command, return its stdout; non-zero exit fails with its stderr; a hung command fails too */
   public String exec(String command) throws Exception {
+    return exec(command, seconds("MC_REMOTE_TIMEOUT", 600), 30_000);
+  }
+
+  /* Run a PASE command with explicit command timeout (seconds) and channel connect timeout (ms) */
+  public String exec(String command, int timeoutSeconds, int connectMs) throws Exception {
     ChannelExec channel = (ChannelExec) session.openChannel("exec");
     channel.setCommand(command);
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     ByteArrayOutputStream err = new ByteArrayOutputStream();
     channel.setOutputStream(out);
     channel.setErrStream(err);
-    channel.connect(30_000);
-    long limit = seconds("MC_REMOTE_TIMEOUT", 600) * 1000L;
+    channel.connect(connectMs);
+    long limit = timeoutSeconds * 1000L;
     long start = System.currentTimeMillis();
     while (!channel.isClosed()) {
       if (System.currentTimeMillis() - start > limit) {
         channel.disconnect();
-        throw new IllegalStateException("Remote command did not finish in " + limit / 1000 + " s (MC_REMOTE_TIMEOUT): "
-            + command);
+        throw new IllegalStateException("Remote command did not finish in " + timeoutSeconds + " s: " + command);
       }
       Thread.sleep(50);
     }
@@ -397,12 +505,51 @@ public final class SshTarget implements AutoCloseable {
     knownDirs.add(dir);
   }
 
-  /* Download, keeping the remote modification time (so the next sync does not upload it back) */
-  public synchronized void download(String remote, File local) throws Exception {
-    if (local.getParentFile() != null) local.getParentFile().mkdirs();
-    sftp().get(remote, local.getPath());
-    SftpATTRS attrs = sftp().stat(remote);
-    local.setLastModified(attrs.getMTime() * 1000L);
+  /*
+   * Download into a temp file beside local with a stall watchdog (MC_STALL_SECONDS), verify size (for IFS stream files),
+   * keep mtime, then atomically rename into place so a failed transfer never truncates an existing file. Returns the
+   * remote attributes (including permissions).
+   */
+  public synchronized SftpATTRS download(String remote, File local) throws Exception {
+    File parent = local.getAbsoluteFile().getParentFile();
+    if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+      throw new java.io.IOException("Cannot create folder " + parent);
+    }
+    ChannelSftp channel = sftp();
+    SftpATTRS attrs = channel.stat(remote);
+    long expectedSize = attrs.getSize();
+    long stallMs = seconds("MC_STALL_SECONDS", 60) * 1000L;
+    String what = "Download of " + local.getName();
+    Transfer transfer = new Transfer(what, expectedSize);
+    File partial = DataFetch.partialFile(parent, ".mc-sftp-");
+    java.util.concurrent.ScheduledFuture<?> watch = WATCHDOG.scheduleAtFixedRate(() -> {
+      if (System.currentTimeMillis() - transfer.lastMove > stallMs) {
+        transfer.stalled = true;
+        channel.disconnect();
+      }
+    }, 2, 2, java.util.concurrent.TimeUnit.SECONDS);
+    try {
+      try (OutputStream out = new FileOutputStream(partial)) {
+        channel.get(remote, out, transfer);
+      }
+      if (expectedSize > 0 && !remote.toUpperCase(Locale.ROOT).startsWith("/QSYS.LIB/") && partial.length() != expectedSize) {
+        throw new java.io.IOException(what + " is incomplete: " + partial.length() + " of " + expectedSize + " bytes arrived");
+      }
+      partial.setLastModified(attrs.getMTime() * 1000L);
+      Files.move(partial.toPath(), local.toPath(), StandardCopyOption.REPLACE_EXISTING);
+      if (expectedSize >= LOG_FROM) logger.info("{}: done, {} in {} s", what, mb(expectedSize), (System.currentTimeMillis() - transfer.start) / 1000);
+      return attrs;
+    } catch (Exception e) {
+      Files.deleteIfExists(partial.toPath());
+      if (transfer.stalled) {
+        throw new java.io.IOException(what + " stalled: no data moved for " + stallMs / 1000 + " s after "
+            + mb(transfer.done) + " of " + mb(expectedSize) + ". MC_STALL_SECONDS changes the limit.", e);
+      }
+      if (e instanceof java.io.IOException) throw e;
+      throw new java.io.IOException(what + " failed after " + mb(transfer.done) + " of " + mb(expectedSize) + ": " + e.getMessage(), e);
+    } finally {
+      watch.cancel(false);
+    }
   }
 
   /*

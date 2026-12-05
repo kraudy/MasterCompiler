@@ -255,6 +255,7 @@ public class SshMcpProxy {
 
   private volatile String user;
   private volatile int port;
+  private volatile SshTarget.Key sshKey = SshTarget.Key.NONE;
   private volatile String remoteHome;
   private volatile String ownerId;  // the hash in .mc/local-project of this project's copy
 
@@ -265,10 +266,13 @@ public class SshMcpProxy {
     SshTarget.Port sshPort = SshTarget.Port.of(parser, code4i);
     port = sshPort.number;
     logger.info("SSH port {} ({})", port, sshPort.origin);
+    sshKey = SshTarget.Key.of(parser, code4i);
+    sshKey.validateExplicit();
     project = parser.getProjectRoot() != null ? new File(parser.getProjectRoot()).getCanonicalFile() : null;
     syncPending = parser.isNoInitialSync();
     SignOnGuard.project(McpServer.folderOf(project));
-    buildTarget = new SignOnGuard.Target(code4i != null ? code4i.name : host, host, user, Passwords.get(user + "@" + host));
+    String password = sshKey.explicit ? "" : Passwords.get(user + "@" + host);
+    buildTarget = new SignOnGuard.Target(code4i != null ? code4i.name : host, host, user, password);
   }
 
   /* Stages 1 to 3: SSH in, MC on the IBM i (this version), the project's sources; returns the remote jar */
@@ -463,9 +467,9 @@ public class SshMcpProxy {
 
   private SshTarget signOnSsh() throws Exception {
     SignOnBudget.take("SSH to " + host);
-    SshTarget connected = SignOnGuard.signOn(buildTarget, () -> SshTarget.connect(host, port, user, buildTarget.password,
-        code4i != null ? code4i.privateKeyPath : null));
+    SshTarget connected = SignOnGuard.signOn(buildTarget, () -> SshTarget.connect(host, port, user, buildTarget.password, sshKey));
     sshSignOns.incrementAndGet();
+    connected.warnIfPassword();
     return connected;
   }
 
@@ -1766,12 +1770,16 @@ public class SshMcpProxy {
 
   /* Secrets never go to the IBM i copy, tracked by git or not */
   private Set<String> withoutSecrets(Set<String> files) throws Exception {
+    String keyCanonical = sshKey != null && sshKey.present() ? new File(sshKey.path).getCanonicalPath() : null;
     Set<String> kept = new LinkedHashSet<String>();
     List<String> secrets = new ArrayList<String>();
     for (String path : files) {
       String rel = relative(new File(path));
-      if (rel != null && isSecret(rel)) secrets.add(rel);
-      else kept.add(path);
+      if ((rel != null && isSecret(rel)) || (keyCanonical != null && new File(path).getCanonicalPath().equals(keyCanonical))) {
+        secrets.add(rel != null ? rel : path);
+      } else {
+        kept.add(path);
+      }
     }
     if (!secrets.isEmpty()) {
       logger.warn("Not uploading {} files that look like secrets or MC's own working files: {}", secrets.size(),

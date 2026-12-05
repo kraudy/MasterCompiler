@@ -68,6 +68,7 @@ it answers with the tool, its arguments, an example and whether MC covers the ne
 | Files | a file or an archive to an IFS folder | `upload_file` (file, to, extract, clean, eol, confirm); spec `uploadFolders: [/home/USER1/app] (where on the IBM i); uploadSources: [/path/on/pc] (folders outside the project files may come from)` |
 | Files | restore a save file on the IBM i | `upload_file`; `run_command`. Partly: In steps: upload_file the .savf into an uploadFolders folder, then run_command CPYFRMSTMF into a save file and RSTOBJ (not into a protectedLibs library). |
 | Commands and programs | one CL command in MC's job, MONMSG-like ignoreErrors | `run_command` (command, pase, timeout, wait, ignoreErrors, confirm) |
+| Commands and programs | run a PASE shell command over SSH with file send/get (CI, linking) | CLI `--pase 'cmd' --send file --get output -o dist/ --timeout 900 --ssh-key ~/.ssh/ibmi_ed25519` |
 | Commands and programs | run a program with parameters; rows it changed | `call_program` (program, parameters, checkRows, confirm); CLI `--call LIB/PGM --call-params '[...]'` |
 | Commands and programs | stop at source lines and read variables | `debug_program` (program, breakpoints, variables) |
 | Commands and programs | spooled files (listings, RPGUNIT, QPJOBLOG) | `spool` (file, job, list) |
@@ -81,6 +82,7 @@ it answers with the tool, its arguments, an example and whether MC covers the ne
 | Server and scripts | scripts and pipelines over one connection, exit codes | CLI `--rpc --batch --script steps.ndjson (--tool NAME --args-json '{...}', --confirm, --fail-fast, --socket)` |
 | Server and scripts | fewer sign-ons; a limit on them | CLI `--single-connection --max-sign-ons 4` |
 | Server and scripts | explain and test the connection | CLI `--doctor` |
+| Server and scripts | authenticate SSH with an explicit private key (CI, no password) | CLI `--ssh-key ~/.ssh/ibmi_ed25519` |
 | Server and scripts | set up a client (VS Code, Claude Code, Codex) and skills | CLI `--setup-vscode --project . (or --install-skills --agent claude)` |
 | Server and scripts | promote or deploy into a production library | not in MC: No promote tool: MC never writes into a protectedLibs library. To rebuild the same targets into another library: plan, then build, with curlib (and libl) for that call (other-library). To move the objects as built: download_object, then upload_file and RSTOBJ (restore-object); otherwise the shop's change management tool. |
 <!-- capabilities:end -->

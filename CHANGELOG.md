@@ -3,6 +3,31 @@
 What changed in each release, for people updating MasterCompiler (MC) and for agents reading the setup guide.
 Download any release from https://github.com/kraudy/MasterCompiler/releases.
 
+## v0.3.59
+
+- New CLI mode `--pase '<cmd>'` (with repeatable `--send <file>`, repeatable `--get <relpath>`, `-o <dir>`,
+  `--timeout <sec>` default 900, and `--dry-run`): sends files into an exclusive `0700` workspace under
+  `<home>/mc/pase/run-<token>/work` (with a private `TMPDIR`), runs a PASE shell command directly over SSH with live
+  raw stdout/stderr streaming and no project, YAML spec, or remote Java required, downloads `--get` outputs atomically
+  on exit `0` (preserving the execute bit), and deletes the workspace once confirmed stopped.
+  - `--send` reuses MC's PASE LF line-end conversion (`.sh`, `.bash`, `.ksh`, `.awk`, `.exp`, `.mk`, `Makefile`),
+    UTF-8 CCSID 1208 tagging for text files, and watched `.part` SFTP upload; binaries go byte for byte.
+  - `--timeout` is enforced on the IBM i itself in an isolated process group (`setsid`), sending `TERM` then `KILL`
+    and exiting `124` even if the runner disconnects; CI cancellation triggers a fast remote stop and preserves the
+    workspace path if termination cannot be confirmed.
+  - Non-interactive by default (no prompts or `SSH_ASKPASS`), with MC logs separated onto stderr so stdout carries only
+    the remote command's bytes.
+- Explicit SSH key support via `--ssh-key <file>` / `IBMI_SSH_KEY` across all SSH paths (`--pase`, `--remote`,
+  `--mcp --ssh`, `--download`, `--doctor`): publickey-only (no silent fallback to password, skips password prompts and
+  `IBMI_PASSWORD_COMMAND`), fails fast locally on missing/unreadable/passphrase-encrypted keys or Ed25519 on Java < 15,
+  and excludes the resolved key path from `--remote`/`--mcp --ssh` sync.
+- When SSH authenticates with a password instead of a key, MC detects it directly (`SshTarget.usedPassword()`) and
+  prints a one-time setup guide for switching to an SSH key (stderr and `--doctor`).
+- `SignOnGuard` now separates key-only SSH sign-ons from password rejections so a key login neither gets blocked by nor
+  clears a remembered rejected password (hard disabled/expired profile blocks still apply).
+- `SshTarget.download` now uses a transfer stall watchdog (`MC_STALL_SECONDS`), atomic temp-file move, and IFS size
+  verification (benefiting `--pase`, `--download`, and `download_file`).
+
 ## v0.3.58
 
 - `find_object` no longer leaves SQL0418 (untyped parameter marker) in the joblog on every call. The authority

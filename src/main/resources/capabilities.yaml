@@ -279,6 +279,11 @@ areas:
         args: [command, pase, timeout, wait, ignoreErrors, confirm]
         limits: "QSH / STRQSH: what the command prints (stdout and stderr) comes back in output, its last 200 lines, with exitStatus, not in a QPRINT spool. pase: true runs a shell line in /QOpenSys/usr/bin/sh (PASE pipes: Qshell's between PASE programs can hang). Past wait seconds (60) it answers running with a buildId and goes on (build_status brings the end); timeout stops it and says what the job was doing. While it runs, other tools that use the build job answer busy at once; ifs_read and ifs_list still answer."
         example: {command: "DLTF FILE(MYLIB/WORK)", ignoreErrors: ["CPF2105"]}
+      - id: pase-cli
+        what: run a PASE shell command over SSH with file send/get (CI, linking)
+        needs: [pase cli, github actions, ci link, rust link, pase over ssh, send files run command get output, ssh command without spec, pase without java, ejecutar pase en ci]
+        cli: "--pase 'cmd' --send file --get output -o dist/ --timeout 900 --ssh-key ~/.ssh/ibmi_ed25519"
+        limits: "CLI only (not an MCP tool): runs directly over SSH in an exclusive private workspace (<home>/mc/pase/run-<token>/work), with no spec, project or remote Java needed. Streams stdout/stderr live, enforces --timeout on the IBM i, exits 124 on timeout, downloads --get outputs atomically on exit 0 (preserving execute bit) and cleans up once stopped."
       - id: call-program
         what: run a program with parameters; rows it changed
         needs: [call program, check logic, program parameters, rows changed, call with varchar, llamar programa]
@@ -360,6 +365,11 @@ areas:
         what: explain and test the connection
         needs: [connection problem, cannot connect, ssh fails, diagnose connection]
         cli: "--doctor"
+      - id: ssh-key
+        what: authenticate SSH with an explicit private key (CI, no password)
+        needs: [ssh key, publickey auth, IBMI_SSH_KEY, no password ssh, github actions ssh key, clave ssh]
+        cli: "--ssh-key ~/.ssh/ibmi_ed25519"
+        limits: "IBMI_SSH_KEY or --ssh-key is publickey-only (no fallback to password, no password prompts; fails fast if the file is missing or encrypted). Ed25519 requires Java 15+ (use Java 17/21 in CI, or ECDSA/RSA on Java 8-14). When SSH signs on with a password instead, MC prints a one-time setup guide."
       - id: setup
         what: set up a client (VS Code, Claude Code, Codex) and skills
         needs: [setup vscode, install skills, mcp.json, configure copilot]
