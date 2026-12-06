@@ -2,7 +2,6 @@ package com.github.kraudy.compiler;
 
 import java.io.PrintStream;
 import java.time.LocalTime;
-import java.time.format.DateTimeFormatter;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -24,7 +23,6 @@ import org.slf4j.spi.SLF4JServiceProvider;
  */
 public final class McLogging implements SLF4JServiceProvider {
 
-  private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
   private static final ConcurrentHashMap<String, Level> LEVELS = new ConcurrentHashMap<String, Level>();
   private static final AtomicLong LEVEL_EPOCH = new AtomicLong(1L);
 
@@ -143,8 +141,8 @@ public final class McLogging implements SLF4JServiceProvider {
           : (messagePattern == null ? "null" : messagePattern);
       String lvl = level.name();
       StringBuilder line = new StringBuilder(msg.length() + 80);
-      line.append(LocalTime.now().format(TIME))
-          .append(" [").append(Thread.currentThread().getName()).append("] ")
+      appendTime(line, LocalTime.now());
+      line.append(" [").append(Thread.currentThread().getName()).append("] ")
           .append(lvl);
       for (int i = lvl.length(); i < 5; i++) line.append(' ');
       line.append(' ').append(shortName).append(" - ").append(msg);
@@ -154,6 +152,17 @@ public final class McLogging implements SLF4JServiceProvider {
         out.println(line.toString());
         if (throwable != null) throwable.printStackTrace(out);
       }
+    }
+
+    private static void appendTime(StringBuilder sb, LocalTime t) {
+      int h = t.getHour();
+      int m = t.getMinute();
+      int s = t.getSecond();
+      int ms = t.getNano() / 1_000_000;
+      sb.append((char) ('0' + h / 10)).append((char) ('0' + h % 10)).append(':')
+          .append((char) ('0' + m / 10)).append((char) ('0' + m % 10)).append(':')
+          .append((char) ('0' + s / 10)).append((char) ('0' + s % 10)).append('.')
+          .append((char) ('0' + ms / 100)).append((char) ('0' + (ms / 10) % 10)).append((char) ('0' + ms % 10));
     }
 
     private static String abbreviate(String name, int maxLen) {

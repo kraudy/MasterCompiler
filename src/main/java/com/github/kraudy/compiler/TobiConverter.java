@@ -164,7 +164,7 @@ public class TobiConverter {
       if (!srvpgms.isEmpty()) target.params.put(ParamCmd.BNDSRVPGM, srvpgms);
     }
     if (!includePath.isEmpty() && INCDIR_SOURCES.contains(mc[1])
-        && CompilationPattern.getCommandPattern(key.getCompilationCommand()).contains(ParamCmd.INCDIR)) {
+        && CompilationPattern.hasParam(key.getCompilationCommand(), ParamCmd.INCDIR)) {
       target.params.put(ParamCmd.INCDIR, String.join(" ", includePath));
     }
     applyVars(rule, target, key);
@@ -325,7 +325,7 @@ public class TobiConverter {
       }
       for (String token : Utilities.WHITESPACE.split(rest)) {
         if (token.isEmpty()) continue;
-        token = token.replace("$(d)/", "");
+        token = Utilities.replaceLiteral(token, "$(d)/", "");
         File file = findFile(dir, token, dirIndex);
         if (rule.source == null && file != null) {
           rule.source = relative(root, file);
@@ -431,24 +431,26 @@ public class TobiConverter {
   /* Per-convert() memoized directory index (parent dir -> lowercase file name -> File) */
   private final Map<File, Map<String, File>> dirIndex = new HashMap<File, Map<String, File>>();
 
-  /* Rules.mk names sources with any case (FAM300.RPGLE for fam300.rpgle) */
+  /* Rules.mk names sources with any case (FAM300.RPGLE for fam300.rpgle); exact match wins when both exist */
   private static File findFile(File dir, String name, Map<File, Map<String, File>> index) {
     File exact = new File(dir, name);
     if (exact.isFile()) return exact;
     File parent = exact.getParentFile();
-    if (parent == null) return null;
-    Map<String, File> entries = index.get(parent);
-    if (entries == null) {
-      entries = new HashMap<String, File>();
-      File[] kids = parent.listFiles();
-      if (kids != null) {
-        for (File kid : kids) {
-          if (kid.isFile()) entries.put(kid.getName().toLowerCase(java.util.Locale.ROOT), kid);
+    if (parent != null) {
+      Map<String, File> entries = index.get(parent);
+      if (entries == null) {
+        entries = new HashMap<String, File>();
+        File[] kids = parent.listFiles();
+        if (kids != null) {
+          for (File kid : kids) {
+            if (kid.isFile()) entries.put(kid.getName().toLowerCase(java.util.Locale.ROOT), kid);
+          }
         }
+        index.put(parent, entries);
       }
-      index.put(parent, entries);
+      return entries.get(exact.getName().toLowerCase(java.util.Locale.ROOT));
     }
-    return entries.get(exact.getName().toLowerCase(java.util.Locale.ROOT));
+    return null;
   }
 
   private static String extension(String path) {

@@ -197,7 +197,7 @@ public final class CommandStringParser {
 
   private static void putParam(CompCmd cmd, Map<ParamCmd, String> params, String name, String rawValue) {
     ParamCmd param = ParamCmd.fromString(name);
-    if (!CompilationPattern.getCommandPattern(cmd).contains(param)) {
+    if (!CompilationPattern.hasParam(cmd, param)) {
       throw new IllegalArgumentException(
           "Parameter " + param.name() + " not valid for command " + cmd.name());
     }
@@ -210,7 +210,7 @@ public final class CommandStringParser {
    */
   public static String toPasteable(String qcmdexc) {
     if (qcmdexc == null) return null;
-    return qcmdexc.replace("''", "'");
+    return Utilities.replaceLiteral(qcmdexc, "''", "'");
   }
 
   /** Paste-ready CRT* from a {@link TargetKey}. Resolves conflicts first. */
@@ -223,7 +223,7 @@ public final class CommandStringParser {
       if (!key.containsKey(param)) continue;
       String value = key.get(param);
       if (value == null || value.isEmpty()) continue;
-      sb.append(param.paramString(value));
+      sb.append(' ').append(param.name()).append('(').append(value).append(')');
       any = true;
     }
     if (!any) return null;

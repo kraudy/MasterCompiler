@@ -644,6 +644,7 @@ final class RpcChannel {
    * structured value (null when the text is not a JSON object).
    */
   private JsonNode decorate(ObjectNode result) {
+    if (!options.decorate && !options.batch && !options.waitReady && !options.rpc) return null;
     JsonNode data = result.get("structuredContent");
     String text = result.path("content").path(0).path("text").asText("");
     if (data == null && text.startsWith("{")) {

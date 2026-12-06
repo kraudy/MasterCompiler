@@ -413,7 +413,8 @@ final class Screen5250 implements AutoCloseable {
       data.write(cursor % cols + 1);
       data.write(aid);
       boolean withData = aid != AID_HELP && aid != AID_PRINT && aid != AID_CLEAR;
-      List<Object[]> sent = new ArrayList<Object[]>();  // for a recording: what went, hidden values masked
+      boolean recording = recorder != null && key != null;
+      List<Object[]> sent = recording ? new ArrayList<Object[]>() : null;  // for a recording: what went, hidden values masked
       if (withData) {
         boolean all = pendingRead == 0x42;  // Read Input Fields: every field, else the changed ones with their address
         for (Field f : fields.values()) {
@@ -426,10 +427,10 @@ final class Screen5250 implements AutoCloseable {
           }
           byte[] content = fieldData(f);
           data.write(content, 0, content.length);
-          sent.add(new Object[] { f.start / cols + 1, f.start % cols + 1, f.hidden() ? "***" : value(f) });
+          if (recording) sent.add(new Object[] { f.start / cols + 1, f.start % cols + 1, f.hidden() ? "***" : value(f) });
         }
       }
-      if (recorder != null && key != null) recorder.outgoing(key, cursor / cols + 1, cursor % cols + 1, sent);
+      if (recording) recorder.outgoing(key, cursor / cols + 1, cursor % cols + 1, sent);
       startKey();
       pendingRead = 0;
       lastChange = System.currentTimeMillis();

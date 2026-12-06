@@ -99,9 +99,19 @@ public class SourceScanner {
     return scanIfs(ifsRoot, normalizedRoot);
   }
 
+  private static final class LocalEntry {
+    final Path file;
+    final String fileName;
+    final String relativePath;
+    LocalEntry(Path file, String fileName, String relativePath) {
+      this.file = file;
+      this.fileName = fileName;
+      this.relativePath = relativePath;
+    }
+  }
+
   private List<CandidateSource> scanLocal(final Path root) throws IOException {
-    final List<Path> files = new ArrayList<Path>();
-    final List<String> relPaths = new ArrayList<String>();
+    final List<LocalEntry> entries = new ArrayList<LocalEntry>();
     Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
       @Override
       public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
@@ -121,26 +131,20 @@ public class SourceScanner {
         }
         String fileName = file.getFileName().toString();
         if (shouldSkipFileName(fileName)) return FileVisitResult.CONTINUE;
-        files.add(file);
-        relPaths.add(root.relativize(file).toString().replace('\\', '/'));
+        entries.add(new LocalEntry(file, fileName, root.relativize(file).toString().replace('\\', '/')));
         return FileVisitResult.CONTINUE;
       }
     });
 
     /* Same order on every OS (Path order is case-insensitive on Windows): it decides which of two
        same-named sources is kept and the order of independent targets */
-    Integer[] order = new Integer[files.size()];
-    for (int i = 0; i < order.length; i++) order[i] = i;
-    Arrays.sort(order, (a, b) -> relPaths.get(a).compareTo(relPaths.get(b)));
+    Collections.sort(entries, (a, b) -> a.relativePath.compareTo(b.relativePath));
 
-    List<CandidateSource> result = new ArrayList<CandidateSource>(order.length);
-    for (int idx : order) {
-      Path file = files.get(idx);
-      String fileName = file.getFileName().toString();
-      String relativePath = relPaths.get(idx);
-      SourceNaming.ParsedName parsed = acceptOrSkip(fileName, relativePath);
+    List<CandidateSource> result = new ArrayList<CandidateSource>(entries.size());
+    for (LocalEntry entry : entries) {
+      SourceNaming.ParsedName parsed = acceptOrSkip(entry.fileName, entry.relativePath);
       if (parsed != null) {
-        result.add(new CandidateSource(file.toAbsolutePath().toString(), relativePath, fileName, parsed));
+        result.add(new CandidateSource(entry.file.toAbsolutePath().toString(), entry.relativePath, entry.fileName, parsed));
       }
     }
     if (verbose) logger.info("Found {} source candidates under {}", result.size(), root);

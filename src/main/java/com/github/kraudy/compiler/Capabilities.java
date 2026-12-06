@@ -76,9 +76,11 @@ final class Capabilities {
   private static final class ToolWordsCache {
     final JsonNode tools;
     final Map<String, Set<String>> words;
-    ToolWordsCache(JsonNode tools, Map<String, Set<String>> words) {
+    final Map<String, JsonNode> schemas;
+    ToolWordsCache(JsonNode tools, Map<String, Set<String>> words, Map<String, JsonNode> schemas) {
       this.tools = tools;
       this.words = words;
+      this.schemas = schemas;
     }
   }
 
@@ -146,23 +148,30 @@ final class Capabilities {
     return words;
   }
 
-  /* Each tool's words: its name, description and its arguments' names and descriptions (cached atomically by tools instance) */
-  private Map<String, Set<String>> toolWords(JsonNode tools) {
+  /* Each tool's words and argument schemas, cached atomically by tools instance */
+  private ToolWordsCache toolCache(JsonNode tools) {
     ToolWordsCache cached = this.toolWordsCache;
     if (tools != null && cached != null && cached.tools == tools) {
-      return cached.words;
+      return cached;
     }
     Map<String, Set<String>> words = new HashMap<String, Set<String>>();
+    Map<String, JsonNode> schemas = new HashMap<String, JsonNode>();
     for (JsonNode tool : tools) {
-      StringBuilder text = new StringBuilder(tool.path("name").asText()).append(' ').append(tool.path("description").asText());
-      tool.path("inputSchema").path("properties").fields().forEachRemaining(p ->
+      String name = tool.path("name").asText();
+      JsonNode props = tool.path("inputSchema").path("properties");
+      schemas.put(name, props);
+      StringBuilder text = new StringBuilder(name).append(' ').append(tool.path("description").asText());
+      props.fields().forEachRemaining(p ->
           text.append(' ').append(p.getKey()).append(' ').append(p.getValue().path("description").asText()));
-      words.put(tool.path("name").asText(), words(text.toString()));
+      words.put(name, words(text.toString()));
     }
-    if (tools != null) {
-      this.toolWordsCache = new ToolWordsCache(tools, words);
-    }
-    return words;
+    ToolWordsCache built = new ToolWordsCache(tools, words, schemas);
+    if (tools != null) this.toolWordsCache = built;
+    return built;
+  }
+
+  private Map<String, Set<String>> toolWords(JsonNode tools) {
+    return toolCache(tools).words;
   }
 
   /*
@@ -206,7 +215,8 @@ final class Capabilities {
    */
   ObjectNode answer(String need, JsonNode tools, boolean withCli, ObjectMapper mapper) {
     ObjectNode answer = mapper.createObjectNode();
-    Map<String, JsonNode> here = schemas(tools);
+    ToolWordsCache cache = toolCache(tools);
+    Map<String, JsonNode> here = cache.schemas;
     if (need == null || need.trim().isEmpty()) {
       answer.put("version", MasterCompiler.version());
       ArrayNode list = answer.putArray("areas");
@@ -224,7 +234,7 @@ final class Capabilities {
     }
     answer.put("need", need.trim());
     ArrayNode matches = answer.putArray("matches");
-    for (Entry e : matches(need, toolWords(tools))) matches.add(describe(e, here, withCli, mapper));
+    for (Entry e : matches(need, cache.words)) matches.add(describe(e, here, withCli, mapper));
     if (matches.size() == 0) {
       answer.put("note", "No catalogued capability matched these words. That does not mean MC lacks it: do not say MC "
           + "does or does not do it yet. Reword the need (other words, the CL command or object type), or call "
@@ -281,8 +291,9 @@ final class Capabilities {
    */
   ObjectNode answer(List<String> needs, JsonNode tools, boolean withCli, ObjectMapper mapper) {
     ObjectNode answer = mapper.createObjectNode();
-    Map<String, JsonNode> here = schemas(tools);
-    Map<String, Set<String>> toolWords = toolWords(tools);
+    ToolWordsCache cache = toolCache(tools);
+    Map<String, JsonNode> here = cache.schemas;
+    Map<String, Set<String>> toolWords = cache.words;
     ArrayNode checked = answer.putArray("checked");
     int found = 0;
     for (String need : needs) {
@@ -360,7 +371,7 @@ final class Capabilities {
    * own tools that are here (a tool named once, in its first area)
    */
   String opening(JsonNode toolList) {
-    Map<String, JsonNode> here = schemas(toolList);
+    Map<String, JsonNode> here = toolCache(toolList).schemas;
     List<String> parts = new ArrayList<String>();
     Set<String> named = new HashSet<String>();
     for (Area area : areas) {
@@ -378,7 +389,7 @@ final class Capabilities {
 
   /* One line per area: what each entry does and how, for the entries a client here can use (no 'none') */
   String index(JsonNode toolList, boolean withCli) {
-    Map<String, JsonNode> here = schemas(toolList);
+    Map<String, JsonNode> here = toolCache(toolList).schemas;
     StringBuilder index = new StringBuilder();
     for (Area area : areas) {
       List<String> items = new ArrayList<String>();

@@ -91,6 +91,26 @@ public class SshProxyTest {
     assertNull(rule("notes.txt"), "anything else stays");
   }
 
+  @Test
+  void tarWriterFinishStreamMatchesFinishBytesAndSize(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("hello.rpgle");
+    Files.write(file, "**free\nreturn;\n".getBytes(StandardCharsets.UTF_8));
+    TarWriter tar = new TarWriter(0600);
+    tar.add("src/hello.rpgle", file.toFile());
+    long expectedSize = tar.size();  // valid even before finishStream()
+    java.io.ByteArrayOutputStream streamed = new java.io.ByteArrayOutputStream();
+    try (java.io.InputStream in = tar.finishStream()) {
+      byte[] buf = new byte[1024];
+      int n;
+      while ((n = in.read(buf)) > 0) streamed.write(buf, 0, n);
+    }
+    byte[] bytes = tar.finish();
+    assertEquals(expectedSize, tar.size());
+    assertEquals(tar.size(), bytes.length);
+    assertArrayEquals(bytes, streamed.toByteArray());
+    assertThrows(IllegalStateException.class, () -> tar.add("src/late.rpgle", file.toFile()));
+  }
+
   private static SshMcpProxy.PruneWhen rule(String name) {
     for (Map.Entry<Pattern, SshMcpProxy.Prune> r : SshMcpProxy.PRUNED.entrySet()) {
       if (r.getKey().matcher(name).matches()) return r.getValue().when;

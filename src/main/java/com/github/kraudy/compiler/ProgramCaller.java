@@ -134,7 +134,6 @@ final class ProgramCaller {
     setup.run("OVRPRTF FILE(*PRTF) SPLFOWN(*JOB) OVRSCOPE(*JOB)");
 
     ProgramCall call = new ProgramCall(system, QSYSObjectPathName.toPath(library, program, "PGM"), params);
-    ExecutorService runner = Executors.newSingleThreadExecutor();
     ObjectNode result = mapper.createObjectNode();
     result.put("program", library + "/" + program);
     /* The job the program runs in (its spooled output and job log are found by this name); not worth failing the call for */
@@ -148,11 +147,12 @@ final class ProgramCaller {
         around.before();
         start = System.currentTimeMillis();
       }
-      Future<Boolean> ran = runner.submit((java.util.concurrent.Callable<Boolean>) call::run);
+      Future<Boolean> ran = CallPool.INSTANCE.submit((java.util.concurrent.Callable<Boolean>) call::run);
       boolean ok;
       try {
         ok = ran.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
       } catch (TimeoutException e) {
+        ran.cancel(true);
         String why = null;
         try {
           if (around != null && result.has("job")) why = around.hung(result.path("job").asText());
@@ -162,6 +162,8 @@ final class ProgramCaller {
         throw new IllegalStateException("The call did not end in " + TIMEOUT_SECONDS + " s: its job"
             + (result.has("job") ? " " + result.path("job").asText() : "") + " was ended "
             + "(waiting for a record lock, a message reply or an endless loop?)" + (why == null ? "" : "\n" + why));
+      } finally {
+        ran.cancel(true);  // also interrupts the worker on InterruptedException before around.after() runs
       }
       result.put("success", ok);
       result.put("milliseconds", System.currentTimeMillis() - start);
@@ -177,7 +179,7 @@ final class ProgramCaller {
           continue;
         }
         Object back = types[i].toObject(data);
-        if (back instanceof String) out.add(((String) back).replaceAll("\\s+$", ""));
+        if (back instanceof String) out.add(Utilities.rtrimWhitespace((String) back));
         else if (back instanceof BigDecimal) out.add((BigDecimal) back);
         else out.add(String.valueOf(back));
       }
@@ -186,10 +188,18 @@ final class ProgramCaller {
         msgs.add((m.getID() != null ? m.getID() + " " : "") + "(sev " + m.getSeverity() + ") " + m.getText());
       }
     } finally {
-      runner.shutdownNow();
       if (around != null) around.after(result);
     }
     return result;
+  }
+
+  /* Cached daemon pool: reuses idle threads for fast calls while a hung call never blocks later ones */
+  private static final class CallPool {
+    static final ExecutorService INSTANCE = Executors.newCachedThreadPool(r -> {
+      Thread t = new Thread(r, "mc-pgm-call");
+      t.setDaemon(true);
+      return t;
+    });
   }
 
   /* A varchar as the program left it: the length prefix says how much of the buffer is text. JTOpen's toObject(byte[])

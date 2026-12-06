@@ -385,6 +385,7 @@ public class SourceLocator {
         }
       }
       if (operand == null) {
+        if (!Utilities.containsIgnoreCase(line, "INCLUDE")) continue;
         Matcher sql = SQL_INCLUDE.matcher(line);
         if (sql.find()) {
           operand = sql.group(1);
@@ -393,7 +394,7 @@ public class SourceLocator {
           continue;
         }
       }
-      operand = operand.replace("'", "").replace("\"", "").toUpperCase();
+      operand = Utilities.removeChar(Utilities.removeChar(operand, '\''), '"').toUpperCase(java.util.Locale.ROOT);
       if (operand.contains(".") || operand.startsWith("/")) continue;  // stream file
       String library = null;
       String file = defaultFile;
@@ -413,29 +414,52 @@ public class SourceLocator {
     return copies;
   }
 
+  private final java.util.Map<String, SourceRef> copyCache = new java.util.HashMap<String, SourceRef>();
+
   /* Explicit library, else the including source's library, else the first library-list library that has it */
   private SourceRef resolveCopy(String library, String file, String member, String sourceLibrary) throws SQLException {
+    String preferred = library != null ? library : sourceLibrary;
+    String cacheKey = (library != null ? library : "") + "|" + file + "|" + member + "|" + (preferred != null ? preferred : "");
+    SourceRef cached = copyCache.get(cacheKey);
+    if (cached != null) return cached;
+
     String found = null;
     String foundSourceType = "";
     int best = Integer.MAX_VALUE;
-    String preferred = library != null ? library : sourceLibrary;
-    try (PreparedStatement stmt = connection.prepareStatement(
-        "SELECT TRIM(P.SYSTEM_TABLE_SCHEMA), COALESCE(L.ORDINAL_POSITION, 0), COALESCE(TRIM(P.SOURCE_TYPE), '') " +
-        "FROM QSYS2.SYSPARTITIONSTAT P " +
-        "LEFT JOIN QSYS2.LIBRARY_LIST_INFO L ON L.SYSTEM_SCHEMA_NAME = P.SYSTEM_TABLE_SCHEMA " +
-        "WHERE P.SYSTEM_TABLE_NAME = ? AND P.SYSTEM_TABLE_MEMBER = ? AND (P.SYSTEM_TABLE_SCHEMA = ? OR " +
-        "P.SYSTEM_TABLE_SCHEMA IN (SELECT SYSTEM_SCHEMA_NAME FROM QSYS2.LIBRARY_LIST_INFO))")) {
-      stmt.setString(1, file);
-      stmt.setString(2, member);
-      stmt.setString(3, preferred);
-      try (ResultSet rs = stmt.executeQuery()) {
-        while (rs.next()) {
-          String lib = rs.getString(1);
-          int rank = lib.equals(preferred) ? -1 : library != null ? Integer.MAX_VALUE : rs.getInt(2);
-          if (rank < best) {
-            best = rank;
-            found = lib;
-            foundSourceType = rs.getString(3);
+    if (library != null) {
+      try (PreparedStatement stmt = connection.prepareStatement(
+          "SELECT TRIM(SYSTEM_TABLE_SCHEMA), COALESCE(TRIM(SOURCE_TYPE), '') " +
+          "FROM QSYS2.SYSPARTITIONSTAT " +
+          "WHERE SYSTEM_TABLE_SCHEMA = ? AND SYSTEM_TABLE_NAME = ? AND SYSTEM_TABLE_MEMBER = ?")) {
+        stmt.setString(1, library);
+        stmt.setString(2, file);
+        stmt.setString(3, member);
+        try (ResultSet rs = stmt.executeQuery()) {
+          if (rs.next()) {
+            found = rs.getString(1);
+            foundSourceType = rs.getString(2);
+          }
+        }
+      }
+    } else {
+      try (PreparedStatement stmt = connection.prepareStatement(
+          "SELECT TRIM(P.SYSTEM_TABLE_SCHEMA), COALESCE(L.ORDINAL_POSITION, 0), COALESCE(TRIM(P.SOURCE_TYPE), '') " +
+          "FROM QSYS2.SYSPARTITIONSTAT P " +
+          "LEFT JOIN QSYS2.LIBRARY_LIST_INFO L ON L.SYSTEM_SCHEMA_NAME = P.SYSTEM_TABLE_SCHEMA " +
+          "WHERE P.SYSTEM_TABLE_NAME = ? AND P.SYSTEM_TABLE_MEMBER = ? AND (P.SYSTEM_TABLE_SCHEMA = ? OR " +
+          "P.SYSTEM_TABLE_SCHEMA IN (SELECT SYSTEM_SCHEMA_NAME FROM QSYS2.LIBRARY_LIST_INFO))")) {
+        stmt.setString(1, file);
+        stmt.setString(2, member);
+        stmt.setString(3, preferred);
+        try (ResultSet rs = stmt.executeQuery()) {
+          while (rs.next()) {
+            String lib = rs.getString(1);
+            int rank = lib.equals(preferred) ? -1 : rs.getInt(2);
+            if (rank < best) {
+              best = rank;
+              found = lib;
+              foundSourceType = rs.getString(3);
+            }
           }
         }
       }
@@ -447,6 +471,7 @@ public class SourceLocator {
       ref.library = library != null ? library : "*LIBL";
       ref.status = MISSING;
       ref.note = "Copy member not found in " + (library != null ? library : "the source library or the library list");
+      copyCache.put(cacheKey, ref);
       return ref;
     }
     ref.library = found;
@@ -458,6 +483,7 @@ public class SourceLocator {
       ref.status = "ok";
     }
     ref.built = null;  // named as a copybook on import
+    copyCache.put(cacheKey, ref);
     return ref;
   }
 }

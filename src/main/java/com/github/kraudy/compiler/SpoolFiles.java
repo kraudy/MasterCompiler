@@ -22,14 +22,16 @@ final class SpoolFiles {
   static final int MAX_LINES = 2000;
 
   private static final ObjectMapper mapper = Mappers.json();
+  private static final java.util.regex.Pattern FILE_NAME = java.util.regex.Pattern.compile("[A-Z$#@][A-Z0-9$#@_]{0,9}");
+  private static final java.util.regex.Pattern JOB_NAME = java.util.regex.Pattern.compile("\\d{6}/[A-Z0-9$#@_]{1,10}/[A-Z0-9$#@_]{1,10}");
 
   private SpoolFiles() {}
 
   static ObjectNode handle(Connection connection, JsonNode args) throws SQLException {
     String file = upper(args.path("file").asText(""));
     String job = upper(args.path("job").asText(""));
-    if (!file.isEmpty() && !file.matches("[A-Z$#@][A-Z0-9$#@_]{0,9}")) throw new IllegalArgumentException("'file' is a spooled file name, e.g. RPGUNIT");
-    if (!job.isEmpty() && !job.matches("\\d{6}/[A-Z0-9$#@_]{1,10}/[A-Z0-9$#@_]{1,10}")) {
+    if (!file.isEmpty() && !FILE_NAME.matcher(file).matches()) throw new IllegalArgumentException("'file' is a spooled file name, e.g. RPGUNIT");
+    if (!job.isEmpty() && !JOB_NAME.matcher(job).matches()) {
       throw new IllegalArgumentException("'job' is a qualified job name: 123456/USER/JOBNAME");
     }
     if (file.isEmpty() || args.path("list").asBoolean(false)) return list(connection, file, job);
@@ -118,18 +120,25 @@ final class SpoolFiles {
     result.put("created", created);
     ArrayNode text = mapper.createArrayNode();
     int total = 0;
-    try (PreparedStatement stmt = connection.prepareStatement("SELECT SPOOLED_DATA FROM TABLE(SYSTOOLS.SPOOLED_FILE_DATA("
-        + "JOB_NAME => ?, SPOOLED_FILE_NAME => ?, SPOOLED_FILE_NUMBER => ?)) ORDER BY ORDINAL_POSITION")) {
+    long endExclusive = (long) start + lines;
+    try (PreparedStatement stmt = connection.prepareStatement(
+        "SELECT TOTAL, RN, SPOOLED_DATA FROM ("
+        + "SELECT COUNT(*) OVER() AS TOTAL, ROW_NUMBER() OVER(ORDER BY ORDINAL_POSITION) AS RN, SPOOLED_DATA "
+        + "FROM TABLE(SYSTOOLS.SPOOLED_FILE_DATA(JOB_NAME => ?, SPOOLED_FILE_NAME => ?, SPOOLED_FILE_NUMBER => ?))"
+        + ") T WHERE RN = 1 OR (RN >= ? AND RN < ?) ORDER BY RN")) {
       stmt.setString(1, qualifiedJob);
       stmt.setString(2, file);
       stmt.setString(3, String.valueOf(fileNumber));
+      stmt.setLong(4, start);
+      stmt.setLong(5, endExclusive);
       stmt.setQueryTimeout(120);
       try (ResultSet rs = stmt.executeQuery()) {
         while (rs.next()) {
-          total++;
-          if (total >= start && text.size() < lines) {
-            String line = rs.getString(1);
-            text.add(line == null ? "" : line.replaceAll("\\s+$", ""));
+          total = rs.getInt(1);
+          long rn = rs.getLong(2);
+          if (rn >= start && text.size() < lines) {
+            String line = rs.getString(3);
+            text.add(line == null ? "" : Utilities.rtrimWhitespace(line));
           }
         }
       }

@@ -25,18 +25,23 @@ final class SourceLint {
       Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
   private static final Pattern BINDER_SYMBOL = Pattern.compile("\\bEXPORT\\s+SYMBOL\\s*\\(\\s*'([^']+)'\\s*\\)",
       Pattern.CASE_INSENSITIVE);
+  private static final Pattern LINE_COMMENT = Pattern.compile("//.*$", Pattern.MULTILINE);
+  private static final Pattern STRING_LITERAL = Pattern.compile("'[^'\\r\\n]*'");
+  private static final Pattern BLOCK_COMMENT = Pattern.compile("/\\*.*?\\*/", Pattern.DOTALL);
 
   private SourceLint() {}
 
   /* The source without // comments and string literals (what a keyword search must not look into) */
   private static String code(String text) {
-    return text.replaceAll("(?m)//.*$", "").replaceAll("'[^'\\r\\n]*'", "''");
+    String s = text.indexOf("//") >= 0 ? LINE_COMMENT.matcher(text).replaceAll("") : text;
+    return s.indexOf('\'') >= 0 ? STRING_LITERAL.matcher(s).replaceAll("''") : s;
   }
 
   /* Names of the procedures a module source exports (free-form DCL-PROC ... EXPORT, fixed-form P-specs), upper case */
   static List<String> exportedProcedures(String text) {
-    String code = code(text);
     List<String> names = new ArrayList<String>();
+    if (!Utilities.containsIgnoreCase(text, "export")) return names;
+    String code = code(text);
     for (Pattern pattern : new Pattern[] { EXPORTED_PROC, EXPORTED_P_SPEC }) {
       Matcher found = pattern.matcher(code);
       while (found.find()) {
@@ -50,7 +55,10 @@ final class SourceLint {
   /* EXPORT SYMBOL('X') names in a binder source, upper case */
   static List<String> binderSymbols(String text) {
     List<String> names = new ArrayList<String>();
-    Matcher found = BINDER_SYMBOL.matcher(text.replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("(?m)//.*$", ""));
+    if (!Utilities.containsIgnoreCase(text, "symbol")) return names;
+    String s = text.indexOf("/*") >= 0 ? BLOCK_COMMENT.matcher(text).replaceAll(" ") : text;
+    if (s.indexOf("//") >= 0) s = LINE_COMMENT.matcher(s).replaceAll("");
+    Matcher found = BINDER_SYMBOL.matcher(s);
     while (found.find()) names.add(found.group(1).trim().toUpperCase());
     return names;
   }

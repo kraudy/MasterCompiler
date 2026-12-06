@@ -10,10 +10,8 @@ import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.fasterxml.jackson.core.json.JsonReadFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
@@ -34,12 +32,6 @@ public final class VscodeSetup {
   static final String SERVER = "mastercompiler";
   static final List<String> SKILLS = Arrays.asList(
       "mastercompiler/SKILL.md", "mastercompiler-vscode/SKILL.md", "mastercompiler-setup/SKILL.md", "ibm-i-pase/SKILL.md");
-
-  private static final ObjectMapper JSONC = JsonMapper.builder()
-      .enable(JsonReadFeature.ALLOW_JAVA_COMMENTS)
-      .enable(JsonReadFeature.ALLOW_TRAILING_COMMA)
-      .build();
-  private static final ObjectMapper WRITER = Mappers.prettyJson();
 
   private VscodeSetup() {}
 
@@ -113,34 +105,37 @@ public final class VscodeSetup {
     /* .vscode/mcp.json */
     File mcp = new File(project, ".vscode/mcp.json");
     out.append("\n.vscode/mcp.json\n");
-    if (mcp.isFile() && JSONC.readTree(mcp).path("servers").has(SERVER)) {
-      ObjectNode content = (ObjectNode) JSONC.readTree(mcp);
+    ObjectMapper jsonc = Mappers.jsonc();
+    ObjectMapper writer = Mappers.prettyJson();
+    JsonNode existingMcp = mcp.isFile() ? jsonc.readTree(mcp) : null;
+    if (existingMcp != null && existingMcp.path("servers").has(SERVER)) {
+      ObjectNode content = (ObjectNode) existingMcp;
       int added = addReadOnlyPrompts(content, readOnly);
       if (added == 0) {
         out.append("  kept: already has a \"").append(SERVER).append("\" server\n");
       } else if (!isPlainJson(mcp)) {
         out.append("  not changed: it has comments, which rewriting would lose. Add these password prompts by hand:\n")
-            .append(indent(WRITER.writeValueAsString(fragment(connections, ssh, readOnly)))).append('\n');
+            .append(indent(writer.writeValueAsString(fragment(connections, ssh, readOnly)))).append('\n');
       } else if (print) {
         out.append("  would add ").append(added).append(" read-only connection password prompt(s), keeping the rest\n");
       } else {
-        WRITER.writeValue(mcp, content);
+        writer.writeValue(mcp, content);
         out.append("  added ").append(added).append(" read-only connection password prompt(s), the rest kept\n");
       }
-    } else if (mcp.isFile() && !isPlainJson(mcp)) {
+    } else if (existingMcp != null && !isPlainJson(mcp)) {
       out.append("  not changed: it has comments, which rewriting would lose. Add this to it by hand:\n")
-          .append(indent(WRITER.writeValueAsString(fragment(connections, ssh, readOnly)))).append('\n');
+          .append(indent(writer.writeValueAsString(fragment(connections, ssh, readOnly)))).append('\n');
     } else {
-      ObjectNode content = mcp.isFile() ? (ObjectNode) JSONC.readTree(mcp) : WRITER.createObjectNode();
+      ObjectNode content = existingMcp != null ? (ObjectNode) existingMcp : writer.createObjectNode();
       addServer(content, connections, ssh);
       addReadOnlyPrompts(content, readOnly);
       if (print) {
-        out.append(mcp.isFile() ? "  would add the server, keeping the rest:\n" : "  would write:\n")
-            .append(indent(WRITER.writeValueAsString(content))).append('\n');
+        out.append(existingMcp != null ? "  would add the server, keeping the rest:\n" : "  would write:\n")
+            .append(indent(writer.writeValueAsString(content))).append('\n');
       } else {
-        boolean existed = mcp.isFile();
+        boolean existed = existingMcp != null;
         mcp.getParentFile().mkdirs();
-        WRITER.writeValue(mcp, content);
+        writer.writeValue(mcp, content);
         out.append(existed ? "  server added, other servers kept\n" : "  written\n");
       }
     }
@@ -284,7 +279,8 @@ public final class VscodeSetup {
 
   /* {"inputs": [...], "servers": {"mastercompiler": {...}}} for these connections */
   static ObjectNode fragment(List<Code4iConfig> connections, boolean ssh) {
-    ObjectNode root = WRITER.createObjectNode();
+    ObjectMapper writer = Mappers.prettyJson();
+    ObjectNode root = writer.createObjectNode();
     ArrayNode inputs = root.putArray("inputs");
 
     ObjectNode server = root.putObject("servers").putObject(SERVER);
@@ -293,7 +289,7 @@ public final class VscodeSetup {
     ArrayNode args = server.putArray("args");
     args.add("-jar").add(jarPath()).add("--mcp");
     if (ssh) args.add("--ssh");
-    ObjectNode env = WRITER.createObjectNode();
+    ObjectNode env = writer.createObjectNode();
 
     if (connections.size() == 1) {
       args.add("--code4i").add("--connection").add(connections.get(0).name);
@@ -603,12 +599,6 @@ public final class VscodeSetup {
   }
 
   static String jarPath() {
-    try {
-      File location = new File(MasterCompiler.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-      if (location.isFile()) return location.getAbsolutePath();
-    } catch (Exception ignored) {
-      /* fall through */
-    }
-    return "MasterCompiler.jar";
+    return MasterCompiler.jarPath();
   }
 }

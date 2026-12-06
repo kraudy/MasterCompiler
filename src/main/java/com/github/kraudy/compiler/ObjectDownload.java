@@ -396,13 +396,15 @@ final class ObjectDownload {
     }
   }
 
+  private static final class RandomHolder {
+    static final SecureRandom INSTANCE = new SecureRandom();
+  }
+
   /* MC plus 8 random hex digits: a save file name no one else uses */
   static String saveFileName() {
     byte[] random = new byte[4];
-    new SecureRandom().nextBytes(random);
-    StringBuilder hex = new StringBuilder("MC");
-    for (byte b : random) hex.append(String.format("%02X", b));
-    return hex.toString();
+    RandomHolder.INSTANCE.nextBytes(random);
+    return "MC" + Utilities.hexUpper(random);
   }
 
   /* Exit code: 0 when every object came down */

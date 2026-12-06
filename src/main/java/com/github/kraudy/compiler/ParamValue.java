@@ -8,8 +8,8 @@ import java.util.List;
  */
 public class ParamValue {
     private String current = null;
-    private Integer count = 0;
-    private final List<String> history = new ArrayList<String>();
+    private int count = 0;
+    private final List<String> history = new ArrayList<String>(4);
 
     public ParamValue() {
     }

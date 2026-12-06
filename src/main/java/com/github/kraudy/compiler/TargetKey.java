@@ -44,10 +44,11 @@ public class TargetKey {
   private boolean isOpm;               // Is this key opm?
   private boolean objectExists = false;        // Does the compiled object exists?
 
-  private final List<TargetKey> childs = new ArrayList<>(); // List of child targets
-  private final List<TargetKey> fathers = new ArrayList<>(); // List of fathers targets
+  private List<TargetKey> childs; // Lazy list of child targets
+  private List<TargetKey> fathers; // Lazy list of fathers targets
   /** Resolved /copy|/include files that are not compile targets. */
-  private final List<String> includeFiles = new ArrayList<>();
+  private List<String> includeFiles;
+  private String cachedString;
   private String upperKey;
   private int cachedHash;
   private boolean curLib;
@@ -101,8 +102,8 @@ public class TargetKey {
   }
 
   private void refreshKeyCache() {
-    this.upperKey = (this.library + "." + this.objectName + "." + this.objectType.name() + "." + this.sourceType.name())
-        .toUpperCase(java.util.Locale.ROOT);
+    this.cachedString = this.library + "." + this.objectName + "." + this.objectType.name() + "." + this.sourceType.name();
+    this.upperKey = this.cachedString.toUpperCase(java.util.Locale.ROOT);
     this.cachedHash = this.upperKey.hashCode();
     this.curLib = ValCmd.CURLIB == ValCmd.tryParse(this.library);
   }
@@ -338,7 +339,7 @@ public class TargetKey {
   }
 
   public String asString() {
-    return library + "." + objectName + "." + objectType.name() + "." + sourceType.name();
+    return this.cachedString;
   }
 
   public String asMapKey() {
@@ -383,31 +384,31 @@ public class TargetKey {
   }
 
   public Integer getChildsCount() {
-    return getChildsList().size();
+    return childs == null ? 0 : childs.size();
   }
 
   public List<TargetKey> getChildsList() {
-    return Collections.unmodifiableList(childs);
+    return childs == null ? Collections.<TargetKey>emptyList() : Collections.unmodifiableList(childs);
   }
 
   public Integer getFathersCount() {
-    return getFathersList().size();
+    return fathers == null ? 0 : fathers.size();
   }
 
   public List<TargetKey> getFathersList() {
-    return Collections.unmodifiableList(fathers);
+    return fathers == null ? Collections.<TargetKey>emptyList() : Collections.unmodifiableList(fathers);
   }
 
   public boolean isChild() {
-    return !this.fathers.isEmpty();
+    return fathers != null && !fathers.isEmpty();
   }
 
   public boolean isFather() {
-    return !this.childs.isEmpty();
+    return childs != null && !childs.isEmpty();
   }
 
   /* Objects the source uses that the project does not build ("*PGM CUSTSRV"), from the dependency scan */
-  private final java.util.Set<String> externals = new java.util.TreeSet<String>();
+  private java.util.Set<String> externals;
 
   /* recreate: true in the spec (binding directories): delete and create it, so the spec's entries are all it holds */
   private boolean recreate;
@@ -421,35 +422,39 @@ public class TargetKey {
   }
 
   public synchronized void addExternal(String objectType, String name) {
+    if (externals == null) externals = new java.util.TreeSet<String>();
     externals.add(name.toUpperCase() + " " + objectType);
   }
 
   public synchronized java.util.Set<String> getExternals() {
-    return new java.util.TreeSet<String>(externals);
+    return externals == null ? new java.util.TreeSet<String>() : new java.util.TreeSet<String>(externals);
   }
 
   /* synchronized: dependency scanning runs in parallel and many targets add to the same object's lists */
   public synchronized void addChild(TargetKey child) {
     if (child == null) return; /* Prevents nulls */
     if (child.equals(this)) return; /* Prevents cycles */
-    if (childs.contains(child)) return; /* Prevents cylces */
+    if (childs == null) childs = new ArrayList<TargetKey>(4);
+    else if (childs.contains(child)) return; /* Prevents cylces */
     childs.add(child);
   }
 
   public synchronized void addIncludeFile(String path) {
     if (path == null || path.isEmpty()) return;
-    if (includeFiles.contains(path)) return;
+    if (includeFiles == null) includeFiles = new ArrayList<String>(4);
+    else if (includeFiles.contains(path)) return;
     includeFiles.add(path);
   }
 
   public List<String> getIncludeFiles() {
-    return Collections.unmodifiableList(includeFiles);
+    return includeFiles == null ? Collections.<String>emptyList() : Collections.unmodifiableList(includeFiles);
   }
 
   public synchronized void addFather(TargetKey father) {
     if (father == null) return; /* Prevents nulls */
     if (father.equals(this)) return; /* Prevents cycles */
-    if (fathers.contains(father)) return; /* Prevents cycles */
+    if (fathers == null) fathers = new ArrayList<TargetKey>(4);
+    else if (fathers.contains(father)) return; /* Prevents cycles */
     fathers.add(father);
   }
 
@@ -482,13 +487,9 @@ public class TargetKey {
     String source = get(ParamCmd.SRCFILE);
     if (source.isEmpty()) return this.sourceFile;
 
-    source = source.replace("'", "").trim(); // Remove scaping
-    String[] sourceList = source.split("/");
-    if(sourceList.length < 2){
-      this.sourceFile = source;
-    } else {
-      this.sourceFile = sourceList[1]; // Remove lib and only get source name
-    }
+    source = Utilities.removeChar(source, '\'').trim(); // Remove scaping
+    int slash = source.indexOf('/');
+    this.sourceFile = slash < 0 ? source : source.substring(slash + 1); // Remove lib and only get source name
     return this.sourceFile;
   }
 

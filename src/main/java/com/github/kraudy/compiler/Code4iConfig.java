@@ -76,11 +76,7 @@ public final class Code4iConfig {
   }
 
   static List<Code4iConfig> loadAll(File settingsFile) throws Exception {
-    ObjectMapper mapper = JsonMapper.builder()
-        .enable(JsonReadFeature.ALLOW_JAVA_COMMENTS)
-        .enable(JsonReadFeature.ALLOW_TRAILING_COMMA)
-        .build();
-    JsonNode root = mapper.readTree(settingsFile);
+    JsonNode root = Mappers.jsonc().readTree(settingsFile);
     List<Code4iConfig> all = new ArrayList<Code4iConfig>();
     for (JsonNode c : root.path("code-for-ibmi.connections")) all.add(fromSettings(root, c));
     return all;

@@ -93,9 +93,9 @@ public final class EventFile {
     for (String record : records) {
       if (record == null) continue;
       String line = record.trim();
-      String[] t = line.split("\\s+");
 
       if (line.startsWith("PROCESSOR")) {
+        String[] t = Utilities.WHITESPACE.split(line);
         if (output != null) output.end();
         files = new HashMap<String, String>();
         outputId = t.length > 2 && toInt(t[2]) != 0 ? t[2] : null;
@@ -105,7 +105,9 @@ public final class EventFile {
       }
 
       if (line.startsWith("FILEIDCONT")) {
-        if (cut == null || t.length < 3 || !t[2].equals(cut[0])) continue;
+        if (cut == null) continue;
+        String[] t = Utilities.WHITESPACE.split(line);
+        if (t.length < 3 || !t[2].equals(cut[0])) continue;
         String more = nameText(record);
         int need = toInt(cut[1]) - cut[2].length();
         cut[2] += more.substring(0, Math.min(need, more.length()));
@@ -118,7 +120,7 @@ public final class EventFile {
       }
 
       if (line.startsWith("FILEID")) {
-        String[] f = line.split("\\s+", 6);  // FILEID ver id line len rest
+        String[] f = Utilities.WHITESPACE.split(line, 6);  // FILEID ver id line len rest
         if (f.length < 6) continue;
         int length = toInt(f[4]);
         if (length == 0) continue;  // no name: summary records
@@ -134,17 +136,23 @@ public final class EventFile {
       }
 
       if (line.startsWith("EXPANSION")) {
-        if (output != null && t.length >= 8 && t[5].equals(outputId)) output.expansion(t[2], toInt(t[3]), toInt(t[4]), toInt(t[6]), toInt(t[7]));
+        if (output != null) {
+          String[] t = Utilities.WHITESPACE.split(line);
+          if (t.length >= 8 && t[5].equals(outputId)) output.expansion(t[2], toInt(t[3]), toInt(t[4]), toInt(t[6]), toInt(t[7]));
+        }
         continue;
       }
 
       if (line.startsWith("FILEEND")) {
-        if (output != null && t.length >= 4) output.fileEnd(t[2], toInt(t[3]), t[2].equals(outputId));
+        if (output != null) {
+          String[] t = Utilities.WHITESPACE.split(line);
+          if (t.length >= 4) output.fileEnd(t[2], toInt(t[3]), t[2].equals(outputId));
+        }
         continue;
       }
 
       if (line.startsWith("ERROR")) {
-        String[] e = line.split("\\s+", 14);
+        String[] e = Utilities.WHITESPACE.split(line, 14);
         if (e.length < 14) continue;
         BuildReport.CompileError error = new BuildReport.CompileError();
         error.line = toInt(e[5]);
@@ -373,7 +381,6 @@ public final class EventFile {
     BuildReport.CompileError last = null;
     for (String line : lines) {
       Matcher m = SQL_LISTING_MESSAGE.matcher(line.trim());
-      Matcher more = LISTING_CONTINUED.matcher(line);
       if (m.matches()) {
         last = new BuildReport.CompileError();
         last.file = sourceFile;
@@ -385,10 +392,10 @@ public final class EventFile {
         Matcher position = SQL_POSITION.matcher(last.message);
         if (position.find()) last.column = toInt(position.group(1));
         errors.add(last);
-      } else if (last != null && more.matches()) {
-        last.message += " " + more.group(1).trim();
-      } else {
-        last = null;
+      } else if (last != null) {
+        Matcher more = LISTING_CONTINUED.matcher(line);
+        if (more.matches()) last.message += " " + more.group(1).trim();
+        else last = null;
       }
     }
     return errors;

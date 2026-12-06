@@ -171,9 +171,13 @@ final class FileDownload {
     }
   }
 
+  private static final class RandomHolder {
+    static final SecureRandom INSTANCE = new SecureRandom();
+  }
+
   /* The copy's path in folder on the IBM i: a name of MC's own, deleted after the download */
   static String stagedPath(String folder) {
-    return folder + "/" + STAGED_PREFIX + Long.toHexString(new SecureRandom().nextLong() & Long.MAX_VALUE) + ".txt";
+    return folder + "/" + STAGED_PREFIX + Long.toHexString(RandomHolder.INSTANCE.nextLong() & Long.MAX_VALUE) + ".txt";
   }
 
   /* The copy made at 'staged', downloaded to 'to' */
@@ -401,7 +405,7 @@ final class FileDownload {
       ObjectNode result = mapper.createObjectNode();
       where(result);
       result.put("bytes", content.length);
-      result.put("sha256", FileUpload.sha256(file.toFile()));
+      result.put("sha256", Utilities.sha256Hex(content));
       if (replaced) result.put("replaced", true);
       return result;
     }

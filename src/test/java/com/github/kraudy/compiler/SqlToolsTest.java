@@ -146,4 +146,88 @@ public class SqlToolsTest {
     result.putArray("omittedColumns").add("B").add("C");
     assertTrue(SqlQuery.format(result).endsWith("2 more columns not shown: B C"), SqlQuery.format(result));
   }
+
+  private static Connection queryConnection(List<String[]> data) {
+    return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[] { Connection.class }, (p, m, a) -> {
+      if ("createStatement".equals(m.getName())) {
+        return Proxy.newProxyInstance(Statement.class.getClassLoader(), new Class<?>[] { Statement.class }, (q, n, b) ->
+            "executeQuery".equals(n.getName()) ? rows(data) : null);
+      }
+      return null;
+    });
+  }
+
+  @Test
+  void libraryListStatePreservesLongSchemaFiltersQtempAndHandlesMissingCurrent() throws Exception {
+    SqlTools.LibraryListState state = SqlTools.libraryListState(queryConnection(Arrays.asList(
+        new String[] { "CURRENT", "LONG_CURRENT_SCHEMA", "LONGC00001" },
+        new String[] { "USER", "QTEMP", "QTEMP" },
+        new String[] { "USER", "QGPL", "QGPL" })));
+    assertEquals("LONG_CURRENT_SCHEMA", state.currentLibrary);
+    assertEquals(Arrays.asList("LONGC00001", "QGPL"), state.libraryList);
+    assertEquals("CHGLIBL LIBL(QGPL) CURLIB(LONGC00001)", state.command);
+
+    SqlTools.LibraryListState noCurrent = SqlTools.libraryListState(queryConnection(
+        Arrays.<String[]>asList(new String[] { "USER", "QTEMP", "QTEMP" })));
+    assertEquals("*CURLIB", noCurrent.currentLibrary);
+    assertTrue(noCurrent.libraryList.isEmpty());
+    assertEquals("CHGLIBL LIBL(*NONE) CURLIB(*CRTDFT)", noCurrent.command);
+  }
+
+  private static Connection spoolConnection(List<String[]> dataRows) {
+    return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[] { Connection.class }, (p, m, a) -> {
+      if ("prepareStatement".equals(m.getName())) {
+        String sql = (String) a[0];
+        return Proxy.newProxyInstance(PreparedStatement.class.getClassLoader(), new Class<?>[] { PreparedStatement.class }, (q, n, b) -> {
+          switch (n.getName()) {
+            case "setString": case "setInt": case "setLong": case "setQueryTimeout": case "close": return null;
+            case "executeQuery":
+              if (sql.contains("SPOOLED_FILE_INFO")) {
+                int[] at = { -1 };
+                return Proxy.newProxyInstance(ResultSet.class.getClassLoader(), new Class<?>[] { ResultSet.class }, (r, rm, ra) -> {
+                  switch (rm.getName()) {
+                    case "next": return ++at[0] == 0;
+                    case "getString": return "123456/USER/JOB";
+                    case "getInt": return 1;
+                    case "getTimestamp": return java.sql.Timestamp.valueOf("2026-01-01 00:00:00");
+                    case "close": return null;
+                    default: throw new UnsupportedOperationException(rm.getName());
+                  }
+                });
+              }
+              int[] at = { -1 };
+              return Proxy.newProxyInstance(ResultSet.class.getClassLoader(), new Class<?>[] { ResultSet.class }, (r, rm, ra) -> {
+                switch (rm.getName()) {
+                  case "next": return ++at[0] < dataRows.size();
+                  case "getInt": return Integer.parseInt(dataRows.get(at[0])[(Integer) ra[0] - 1]);
+                  case "getLong": return Long.parseLong(dataRows.get(at[0])[(Integer) ra[0] - 1]);
+                  case "getString": return dataRows.get(at[0])[(Integer) ra[0] - 1];
+                  case "close": return null;
+                  default: throw new UnsupportedOperationException(rm.getName());
+                }
+              });
+            default: throw new UnsupportedOperationException(n.getName());
+          }
+        });
+      }
+      return null;
+    });
+  }
+
+  @Test
+  void spoolReadHandlesEmptySpoolAndStartLinePastEnd() throws Exception {
+    JsonNode empty = SpoolFiles.read(spoolConnection(new ArrayList<String[]>()), "QPRINT", "", 0, 1, 50);
+    assertEquals(0, empty.path("totalLines").asInt());
+    assertEquals(0, empty.path("lines").size());
+    assertFalse(empty.has("more"));
+
+    /* When startLine > totalLines, the Db2 query still returns RN=1 so totalLines is preserved while lines stays empty */
+    JsonNode pastEnd = SpoolFiles.read(
+        spoolConnection(Arrays.<String[]>asList(new String[] { "3", "1", "first line   " })),
+        "QPRINT", "", 0, 10, 50);
+    assertEquals(3, pastEnd.path("totalLines").asInt());
+    assertEquals(10, pastEnd.path("startLine").asInt());
+    assertEquals(0, pastEnd.path("lines").size());
+    assertFalse(pastEnd.has("more"));
+  }
 }

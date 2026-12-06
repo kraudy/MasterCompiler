@@ -227,7 +227,11 @@ final class SqlTools {
       }
     }
     while (text.endsWith(";")) text = text.substring(0, text.length() - 1).trim();
-    String first = text.split("[\\s(]", 2)[0].toUpperCase(Locale.ROOT);
+    int endFirst = 0;
+    while (endFirst < text.length() && !Character.isWhitespace(text.charAt(endFirst)) && text.charAt(endFirst) != '(') {
+      endFirst++;
+    }
+    String first = text.substring(0, endFirst).toUpperCase(Locale.ROOT);
     if (!first.equals("SELECT") && !first.equals("VALUES") && !first.equals("WITH")) {
       throw new IllegalArgumentException("Only SELECT, VALUES or WITH queries are allowed (got " + first + ")");
     }
@@ -274,8 +278,10 @@ final class SqlTools {
         i++;
       }
     }
-    return out.toString().replaceAll("\\s*\\.\\s*", ".");  // "LIB"."NAME" as LIB.NAME (A / B stays a division)
+    return DOT_SPACES.matcher(out.toString()).replaceAll(".");  // "LIB"."NAME" as LIB.NAME (A / B stays a division)
   }
+
+  private static final Pattern DOT_SPACES = Pattern.compile("\\s*\\.\\s*");
 
   /* The statement with string literals and quoted names blanked, to look for ';' */
   static String outsideQuotes(String sql) {
@@ -353,6 +359,46 @@ final class SqlTools {
   /* The CHGLIBL that gives another job this job's current library and user library list (QTEMP left out) */
   static String libraryListCommand(Connection connection) throws SQLException {
     return libraryListCommand(connection, false);
+  }
+
+  static final class LibraryListState {
+    final String currentLibrary;
+    final List<String> libraryList;
+    final String command;
+
+    LibraryListState(String currentLibrary, List<String> libraryList, String command) {
+      this.currentLibrary = currentLibrary;
+      this.libraryList = libraryList;
+      this.command = command;
+    }
+  }
+
+  /* Single LIBRARY_LIST_INFO query for status: currentLibrary (SCHEMA_NAME), ordered list & CHGLIBL (SYSTEM_SCHEMA_NAME, no QTEMP) */
+  static LibraryListState libraryListState(Connection connection) throws SQLException {
+    String curlib = null;
+    String curlibSys = null;
+    List<String> libs = new ArrayList<String>();
+    List<String> user = new ArrayList<String>();
+    try (Statement stmt = connection.createStatement();
+         ResultSet rs = stmt.executeQuery("SELECT TYPE, TRIM(SCHEMA_NAME), TRIM(SYSTEM_SCHEMA_NAME) FROM QSYS2.LIBRARY_LIST_INFO "
+             + "WHERE TYPE IN ('CURRENT', 'USER') ORDER BY ORDINAL_POSITION")) {
+      while (rs.next()) {
+        String type = rs.getString(1).trim();
+        String schema = rs.getString(2);
+        String sysName = rs.getString(3);
+        if ("CURRENT".equals(type)) {
+          curlib = schema;
+          curlibSys = sysName;
+          if (!"QTEMP".equals(sysName)) libs.add(sysName);
+        } else if (!"QTEMP".equals(sysName)) {
+          libs.add(sysName);
+          user.add(sysName);
+        }
+      }
+    }
+    String cmd = "CHGLIBL LIBL(" + (user.isEmpty() ? "*NONE" : String.join(" ", user))
+        + ") CURLIB(" + (curlibSys != null ? curlibSys : "*CRTDFT") + ")";
+    return new LibraryListState(curlib != null ? curlib : "*CURLIB", libs, cmd);
   }
 
   /* withQtemp: the CHGLIBL that gives this job back its own (a CHGLIBL without QTEMP takes it off the list) */
@@ -455,36 +501,39 @@ final class SqlTools {
       java.util.Map<String, String> set, boolean inserts) throws SQLException {
     int cap = rowCap > 0 ? Math.min(rowCap, FILE_MAX_ROWS) : FILE_MAX_ROWS;
     int rows = Math.max(1, Math.min(maxRows <= 0 ? Math.min(MAX_ROWS, cap) : maxRows, cap));
-    List<String> labels = new ArrayList<String>();  // upper case, for matching
-    List<String> exact = new ArrayList<String>();   // as Db2 names them, for the wrapping SELECT
-    try (PreparedStatement prepared = readOnly.prepareStatement(statement)) {
-      ResultSetMetaData meta = prepared.getMetaData();
-      if (meta == null) throw new IllegalArgumentException("The statement returns no rows");
-      for (int c = 1; c <= meta.getColumnCount(); c++) {
-        exact.add(meta.getColumnLabel(c));
-        labels.add(meta.getColumnLabel(c).toUpperCase(Locale.ROOT));
+    java.util.Map<String, String> replace = java.util.Collections.emptyMap();
+    if (!set.isEmpty() || !mask.isEmpty()) {
+      List<String> labels = new ArrayList<String>();  // upper case, for matching
+      List<String> exact = new ArrayList<String>();   // as Db2 names them, for the wrapping SELECT
+      try (PreparedStatement prepared = readOnly.prepareStatement(statement)) {
+        ResultSetMetaData meta = prepared.getMetaData();
+        if (meta == null) throw new IllegalArgumentException("The statement returns no rows");
+        for (int c = 1; c <= meta.getColumnCount(); c++) {
+          exact.add(meta.getColumnLabel(c));
+          labels.add(meta.getColumnLabel(c).toUpperCase(Locale.ROOT));
+        }
       }
-    }
-    java.util.Map<String, String> replace = new java.util.LinkedHashMap<String, String>();
-    for (java.util.Map.Entry<String, String> e : set.entrySet()) {
-      String col = e.getKey().trim().toUpperCase(Locale.ROOT);
-      if (!labels.contains(col)) throw new IllegalArgumentException("set: the query has no column " + col + " (it has " + labels + ")");
-      checkExpression("set " + col, e.getValue());
-      replace.put(col, e.getValue());
-    }
-    List<String> unmasked = new ArrayList<String>();
-    for (String col : labels) if (mask.contains(col) && !replace.containsKey(col)) unmasked.add(col);
-    if (inserts && !unmasked.isEmpty()) {
-      throw new IllegalArgumentException("This connection masks " + unmasked + ": give each a replacement in set "
-          + "(e.g. " + unmasked.get(0) + ": \"'TEST'\"), so the INSERT statements do not carry the real values");
-    }
-    if (!replace.isEmpty()) {
-      List<String> select = new ArrayList<String>();
-      for (int c = 0; c < labels.size(); c++) {
-        String quoted = "\"" + exact.get(c).replace("\"", "\"\"") + "\"";
-        select.add(replace.containsKey(labels.get(c)) ? "(" + replace.get(labels.get(c)) + ") AS " + quoted : "MC_ROW." + quoted);
+      replace = new java.util.LinkedHashMap<String, String>();
+      for (java.util.Map.Entry<String, String> e : set.entrySet()) {
+        String col = e.getKey().trim().toUpperCase(Locale.ROOT);
+        if (!labels.contains(col)) throw new IllegalArgumentException("set: the query has no column " + col + " (it has " + labels + ")");
+        checkExpression("set " + col, e.getValue());
+        replace.put(col, e.getValue());
       }
-      statement = checkReadOnly("SELECT " + String.join(", ", select) + " FROM (" + statement + ") AS MC_ROW");
+      List<String> unmasked = new ArrayList<String>();
+      for (String col : labels) if (mask.contains(col) && !replace.containsKey(col)) unmasked.add(col);
+      if (inserts && !unmasked.isEmpty()) {
+        throw new IllegalArgumentException("This connection masks " + unmasked + ": give each a replacement in set "
+            + "(e.g. " + unmasked.get(0) + ": \"'TEST'\"), so the INSERT statements do not carry the real values");
+      }
+      if (!replace.isEmpty()) {
+        List<String> select = new ArrayList<String>();
+        for (int c = 0; c < labels.size(); c++) {
+          String quoted = "\"" + exact.get(c).replace("\"", "\"\"") + "\"";
+          select.add(replace.containsKey(labels.get(c)) ? "(" + replace.get(labels.get(c)) + ") AS " + quoted : "MC_ROW." + quoted);
+        }
+        statement = checkReadOnly("SELECT " + String.join(", ", select) + " FROM (" + statement + ") AS MC_ROW");
+      }
     }
 
     checkWithDb2(readOnly, statement);  // the final one, with the set expressions in it
@@ -628,9 +677,12 @@ final class SqlTools {
             entry.put("name", named);
             if (!sqlName.isEmpty() && !sqlName.equals(named)) entry.put("sqlName", sqlName);
             entry.put("type", objectType);
-            if (!rs.getString(3).isEmpty()) entry.put("attribute", rs.getString(3));
-            if (!rs.getString(5).isEmpty()) entry.put("sqlType", rs.getString(5));
-            if (!rs.getString(4).isEmpty()) entry.put("text", rs.getString(4));
+            String attr = rs.getString(3);
+            String text = rs.getString(4);
+            String sqlType = rs.getString(5);
+            if (!attr.isEmpty()) entry.put("attribute", attr);
+            if (!sqlType.isEmpty()) entry.put("sqlType", sqlType);
+            if (!text.isEmpty()) entry.put("text", text);
             /* a library is on the library list itself; another object through its library */
             int position = libl.indexOf(objectType.equals(LIBRARY) ? named : lib);
             if (position >= 0) {
@@ -830,19 +882,19 @@ final class SqlTools {
       resolvedBy.put(key, mapper.createArrayNode());
       given.put(key, symbol.trim());
     }
-    for (int i = 0; i < srvpgms.size(); i++) {
-      String[] s = srvpgms.get(i);
-      if (s[0] == null) continue;  // *LIBL, not found: its exports are not known
-      boolean system = s[0].equals("QSYS");
-      if (system && resolvedBy.isEmpty()) continue;
-      ObjectNode entry = (ObjectNode) bound.get(i);
-      ArrayNode exports = system ? null : entry.putArray("exports");
-      int count = 0;
-      try (PreparedStatement stmt = connection.prepareStatement("SELECT TRIM(SYMBOL_NAME) FROM QSYS2.PROGRAM_EXPORT_IMPORT_INFO "
-          + "WHERE PROGRAM_LIBRARY = ? AND PROGRAM_NAME = ? AND OBJECT_TYPE = '*SRVPGM' AND SYMBOL_USAGE IN " + EXPORTS)) {
+    try (PreparedStatement stmt = connection.prepareStatement("SELECT TRIM(SYMBOL_NAME) FROM QSYS2.PROGRAM_EXPORT_IMPORT_INFO "
+        + "WHERE PROGRAM_LIBRARY = ? AND PROGRAM_NAME = ? AND OBJECT_TYPE = '*SRVPGM' AND SYMBOL_USAGE IN " + EXPORTS)) {
+      stmt.setQueryTimeout(TIMEOUT_SECONDS);
+      for (int i = 0; i < srvpgms.size(); i++) {
+        String[] s = srvpgms.get(i);
+        if (s[0] == null) continue;  // *LIBL, not found: its exports are not known
+        boolean system = s[0].equals("QSYS");
+        if (system && resolvedBy.isEmpty()) continue;
+        ObjectNode entry = (ObjectNode) bound.get(i);
+        ArrayNode exports = system ? null : entry.putArray("exports");
+        int count = 0;
         stmt.setString(1, s[0]);
         stmt.setString(2, s[1]);
-        stmt.setQueryTimeout(TIMEOUT_SECONDS);
         try (ResultSet rs = stmt.executeQuery()) {
           while (rs.next()) {
             String symbol = rs.getString(1);
@@ -852,8 +904,8 @@ final class SqlTools {
             if (by != null) by.add(s[0] + "/" + s[1]);
           }
         }
+        if (exports != null && count > exports.size()) entry.put("exportsNotListed", count - exports.size());
       }
-      if (exports != null && count > exports.size()) entry.put("exportsNotListed", count - exports.size());
     }
     if (!resolvedBy.isEmpty()) {
       ObjectNode symbolsNode = result.putObject("symbols");
@@ -980,18 +1032,46 @@ final class SqlTools {
       stmt.setString(1, lib);
       stmt.setString(2, name);
       stmt.setString(3, type);
+      PreparedStatement memberStmt = null;
+      String memberPrepareError = null;
       try (ResultSet rs = stmt.executeQuery()) {
         while (rs.next()) {
           ObjectNode module = modules.addObject();
           module.put("module", rs.getString(1));
           module.put("moduleCreated", text(rs.getTimestamp(7)));
-          if (!rs.getString(4).isEmpty()) {
-            module.set("source", member(rs.getString(2), rs.getString(3), rs.getString(4), text(rs.getTimestamp(6)), connection));
-          } else if (!rs.getString(5).trim().isEmpty()) {
+          String mbr = rs.getString(4);
+          String stmf = rs.getString(5).trim();
+          if (!mbr.isEmpty()) {
+            String srcLib = rs.getString(2);
+            String srcFile = rs.getString(3);
+            String recorded = text(rs.getTimestamp(6));
+            if (memberStmt == null && memberPrepareError == null) {
+              try {
+                memberStmt = connection.prepareStatement(
+                    "SELECT LAST_SOURCE_UPDATE_TIMESTAMP, NUMBER_ROWS FROM QSYS2.SYSPARTITIONSTAT " +
+                    "WHERE SYSTEM_TABLE_SCHEMA = ? AND SYSTEM_TABLE_NAME = ? AND SYSTEM_TABLE_MEMBER = ?");
+              } catch (SQLException e) {
+                memberPrepareError = e.getMessage();
+              }
+            }
+            if (memberStmt != null) {
+              module.set("source", member(srcLib, srcFile, mbr, recorded, memberStmt));
+            } else {
+              ObjectNode source = mapper.createObjectNode();
+              source.put("member", srcLib + "/" + srcFile + "/" + mbr);
+              source.put("changeRecordedAtCompile", recorded);
+              source.put("memberNow", "not read: " + memberPrepareError);
+              module.set("source", source);
+            }
+          } else if (!stmf.isEmpty()) {
             ObjectNode source = module.putObject("source");
-            source.put("streamFile", rs.getString(5).trim());
+            source.put("streamFile", stmf);
             source.put("changeRecordedAtCompile", text(rs.getTimestamp(6)));
           }
+        }
+      } finally {
+        if (memberStmt != null) {
+          try { memberStmt.close(); } catch (SQLException ignored) {}
         }
       }
     } catch (SQLException e) {
@@ -1001,12 +1081,24 @@ final class SqlTools {
 
   /* A source member: the change timestamp the compile recorded, and the member as it is now */
   private ObjectNode member(String lib, String file, String member, String recorded, Connection connection) {
-    ObjectNode source = mapper.createObjectNode();
-    source.put("member", lib + "/" + file + "/" + member);
-    source.put("changeRecordedAtCompile", recorded);
     try (PreparedStatement stmt = connection.prepareStatement(
         "SELECT LAST_SOURCE_UPDATE_TIMESTAMP, NUMBER_ROWS FROM QSYS2.SYSPARTITIONSTAT " +
         "WHERE SYSTEM_TABLE_SCHEMA = ? AND SYSTEM_TABLE_NAME = ? AND SYSTEM_TABLE_MEMBER = ?")) {
+      return member(lib, file, member, recorded, stmt);
+    } catch (SQLException e) {
+      ObjectNode source = mapper.createObjectNode();
+      source.put("member", lib + "/" + file + "/" + member);
+      source.put("changeRecordedAtCompile", recorded);
+      source.put("memberNow", "not read: " + e.getMessage());
+      return source;
+    }
+  }
+
+  private ObjectNode member(String lib, String file, String member, String recorded, PreparedStatement stmt) {
+    ObjectNode source = mapper.createObjectNode();
+    source.put("member", lib + "/" + file + "/" + member);
+    source.put("changeRecordedAtCompile", recorded);
+    try {
       stmt.setString(1, lib);
       stmt.setString(2, file);
       stmt.setString(3, member);
@@ -1207,7 +1299,12 @@ final class SqlTools {
 
   static byte[] unhex(String text) {
     byte[] bytes = new byte[text.length() / 2];
-    for (int i = 0; i < bytes.length; i++) bytes[i] = (byte) Integer.parseInt(text.substring(2 * i, 2 * i + 2), 16);
+    for (int i = 0; i < bytes.length; i++) {
+      int hi = Character.digit(text.charAt(2 * i), 16);
+      int lo = Character.digit(text.charAt(2 * i + 1), 16);
+      if (hi < 0 || lo < 0) throw new NumberFormatException("Invalid hex at index " + (2 * i));
+      bytes[i] = (byte) ((hi << 4) | lo);
+    }
     return bytes;
   }
 

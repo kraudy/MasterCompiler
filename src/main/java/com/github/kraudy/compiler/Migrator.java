@@ -102,7 +102,8 @@ public class Migrator {
           if(verbose) logger.info("Migrating stream file to source member");
           if (!sourcePfExists(key)) createSourcePf(key);
           Member before = member(key);
-          String foreign = before != null && !written(before) ? before.describe() : null;
+          ObjectNode membersBefore = before != null ? readMembers() : null;
+          String foreign = before != null && !written(before, membersBefore) ? before.describe() : null;
           if (foreign != null) {
             boolean refuse = Boolean.FALSE.equals(replaceMembers);
             String what = " source member " + foreign + " with " + key.getStreamFile() + ": this project's builds did "
@@ -114,7 +115,7 @@ public class Migrator {
             replacedMember = (commandExec.isDryRun() ? "Would replace" : "Replaced") + what
                 + (refuse ? " (build replaces it only with replaceMembers: true, after the user agreed)" : "");
             logger.warn(replacedMember);
-          } else if (before == null && !sourceMemberExists(key)) {
+          } else if (before == null) {
             createSourceMember(key);
             /* ours from now on: a copy that fails next leaves an empty member the next build may replace and clean remove */
             if (!commandExec.isDryRun()) record(member(key), true, key.asString());
@@ -125,7 +126,7 @@ public class Migrator {
                 + ") TEXT(''" + MEMBER_TEXT + "'')", commandExec.getCurrentTime());  // inside QCMDEXC('...'): quotes doubled
           }
           /* created: MC added it (now, or at an earlier build and nobody changed it since): clean may remove it */
-          boolean created = before == null || (foreign == null && readMembers().path(before.id()).path("created").asBoolean(false));
+          boolean created = before == null || (foreign == null && membersBefore.path(before.id()).path("created").asBoolean(false));
           if (!commandExec.isDryRun()) record(member(key), created, key.asString());
           key.put(ParamCmd.SRCFILE, key.getQualifiedSourceFile())
             .put(ParamCmd.SRCMBR, key.getObjectName())
@@ -298,7 +299,11 @@ public class Migrator {
 
   /* This project's builds wrote it, and nobody changed it since: both timestamps as recorded (unknown: not ours) */
   boolean written(Member m) {
-    JsonNode recorded = readMembers().path(m.id());
+    return written(m, readMembers());
+  }
+
+  private boolean written(Member m, ObjectNode all) {
+    JsonNode recorded = all.path(m.id());
     return m.changed != null && m.sourceUpdated != null
         && m.changed.equals(recorded.path("changed").asText(null))
         && m.sourceUpdated.equals(recorded.path("sourceUpdated").asText(null));
@@ -366,7 +371,7 @@ public class Migrator {
       id.matches();
       Member now = memberAt(id.group(2), id.group(3), id.group(4));
       if (now == null) gone.add(entry.getKey());
-      else if (written(now)) out.add(now.name);
+      else if (written(now, all)) out.add(now.name);
     }
     if (!gone.isEmpty()) {
       all.remove(gone);
@@ -384,22 +389,28 @@ public class Migrator {
 
   /* clean: removes a member createdMembers listed (unless it changed meanwhile), and forgets it */
   void removeMember(String name) throws Exception {
-    java.util.regex.Matcher id = MEMBER_ID.matcher(currentServer() + " " + name);
+    String server = currentServer();
+    String fullKey = server + " " + name;
+    java.util.regex.Matcher id = MEMBER_ID.matcher(fullKey);
     if (!id.matches()) throw new IllegalArgumentException("Not a member name: " + name);
     /* checked again right before: an edit since the list was made keeps the member */
     Member now = memberAt(id.group(2), id.group(3), id.group(4));
-    if (now != null && !written(now)) throw new IllegalStateException("it changed since MC wrote it: not removed");
-    if (now != null) commandExec.executeCommand("RMVM FILE(" + id.group(2) + "/" + id.group(3) + ") MBR(" + id.group(4) + ")", commandExec.getCurrentTime());
     ObjectNode all = readMembers();
-    all.remove(currentServer() + " " + name);
+    if (now != null && !written(now, all)) throw new IllegalStateException("it changed since MC wrote it: not removed");
+    if (now != null) commandExec.executeCommand("RMVM FILE(" + id.group(2) + "/" + id.group(3) + ") MBR(" + id.group(4) + ")", commandExec.getCurrentTime());
+    all.remove(fullKey);
     writeMembers(all);
   }
 
+  private String cachedServer;
+
   private String currentServer() throws SQLException {
+    if (cachedServer != null) return cachedServer;
     try (Statement stmt = connection.createStatement();
          ResultSet rs = stmt.executeQuery("SELECT CAST(CURRENT SERVER AS VARCHAR(18) CCSID " + MasterCompiler.INVARIANT_CCSID
              + ") FROM SYSIBM.SYSDUMMY1")) {
-      return rs.next() ? rs.getString(1).trim() : "";
+      cachedServer = rs.next() ? rs.getString(1).trim() : "";
+      return cachedServer;
     }
   }
 

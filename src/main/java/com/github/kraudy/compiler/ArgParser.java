@@ -167,8 +167,8 @@ public class ArgParser {
   }
 
   static {
-    Map<String, Option> shorts = new HashMap<String, Option>();
-    Map<String, Option> longs = new HashMap<String, Option>();
+    Map<String, Option> shorts = new HashMap<String, Option>(16);
+    Map<String, Option> longs = new HashMap<String, Option>(128);
     for (Option opt : Option.values()) {
       if (opt.shortName != null) {
         shorts.put(opt.shortName, opt);

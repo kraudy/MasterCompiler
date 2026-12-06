@@ -335,7 +335,7 @@ public class CompilationPattern {
 
     ;
 
-    private static final Map<String, ParamCmd> BY_NAME = new HashMap<String, ParamCmd>();
+    private static final Map<String, ParamCmd> BY_NAME = new HashMap<String, ParamCmd>(512);
     static {
       for (ParamCmd p : values()) BY_NAME.put(p.name(), p);
     }
@@ -441,7 +441,13 @@ public class CompilationPattern {
     NOOPTIMIZE,
     ; 
 
-    private static final Map<String, ValCmd> BY_NAME = new HashMap<String, ValCmd>();
+    private final String starName;
+
+    ValCmd() {
+      this.starName = "*" + name();
+    }
+
+    private static final Map<String, ValCmd> BY_NAME = new HashMap<String, ValCmd>(256);
     static {
       for (ValCmd v : values()) BY_NAME.put(v.name(), v);
     }
@@ -450,7 +456,12 @@ public class CompilationPattern {
       if (value == null) return null;
       String s = value.trim();
       if (s.isEmpty()) return null;
-      if (s.indexOf('*') >= 0) s = s.replace("*", "");
+      int star = s.indexOf('*');
+      if (star == 0 && s.indexOf('*', 1) < 0) {
+        s = s.substring(1);
+      } else if (star >= 0) {
+        s = Utilities.removeChar(s, '*');
+      }
       return BY_NAME.get(s.toUpperCase(Locale.ROOT));
     }
 
@@ -464,7 +475,7 @@ public class CompilationPattern {
 
     @Override
     public String toString() {
-        return "*" + name();
+      return starName;
     }  
   }
 
@@ -1531,8 +1542,8 @@ public class CompilationPattern {
     ParamCmd.REPLACE
   );
 
-  public static final Map<Command, List<ParamCmd>> commandToPatternMap = new HashMap<>();
-  private static final Map<Command, Set<ParamCmd>> commandToParamSetMap = new HashMap<Command, Set<ParamCmd>>();
+  public static final Map<Command, List<ParamCmd>> commandToPatternMap = new HashMap<>(64);
+  private static final Map<Command, Set<ParamCmd>> commandToParamSetMap = new HashMap<Command, Set<ParamCmd>>(64);
 
   static {
     /* Libraries */

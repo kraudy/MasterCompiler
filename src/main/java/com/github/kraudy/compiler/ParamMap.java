@@ -119,7 +119,7 @@ public class ParamMap {
         if (pv == null) continue;
         String value = pv.get();
         if (value == null) continue; /* removed; empty is valid (CHGLIBL LIBL()) */
-        sb.append(param.paramString(value));
+        sb.append(' ').append(param.name()).append('(').append(value).append(')');
       }
     }
 

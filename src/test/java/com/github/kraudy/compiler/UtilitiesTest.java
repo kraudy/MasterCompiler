@@ -314,4 +314,30 @@ public class UtilitiesTest {
     assertEquals("", Utilities.rtrimWhitespace("   \t\n"));
   }
 
+  @Test
+  void testLiteralStringHelpersAndBuildProgressAwait() throws Exception {
+    assertEquals("YES", Utilities.removeChar("*YES", '*'));
+    assertEquals("ABC", Utilities.removeChar("A*B*C", '*'));
+    assertSame("NOSTAR", Utilities.removeChar("NOSTAR", '*'));
+    assertEquals("a'b'c", Utilities.replaceLiteral("a''b''c", "''", "'"));
+    assertTrue(Utilities.containsIgnoreCase("dcl-proc foo export;", "EXPORT"));
+    assertFalse(Utilities.containsIgnoreCase("dcl-proc foo;", "EXPORT"));
+    assertArrayEquals(new byte[] { 0x0A, (byte) 0xFF, 0x10 }, SqlTools.unhex("0aff10"));
+
+    BuildProgress progress = new BuildProgress("b1");
+    long t0 = System.nanoTime();
+    progress.awaitFinish(0);
+    assertTrue((System.nanoTime() - t0) < 200_000_000L, "wait=0 must return immediately");
+    Thread finisher = new Thread(() -> {
+      try { Thread.sleep(25); } catch (InterruptedException ignored) {}
+      progress.finish(BuildProgress.SUCCEEDED, null, null);
+    });
+    finisher.start();
+    long t1 = System.nanoTime();
+    progress.awaitFinish(5000);
+    assertFalse(progress.isRunning());
+    assertTrue((System.nanoTime() - t1) < 1_000_000_000L, "notifyAll should wake awaitFinish promptly");
+    finisher.join(1000);
+  }
+
 }

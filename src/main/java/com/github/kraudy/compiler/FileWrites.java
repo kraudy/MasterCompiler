@@ -39,8 +39,10 @@ final class FileWrites {
       "STRSBS", "ENDSBS", "CHGSYSVAL", "GRTOBJAUT", "RVKOBJAUT", "CHGOBJOWN", "CHGAUT", "SNDMSG", "SNDBRKMSG",
       "CRTDUPOBJ", "CHGOBJ", "WRKACTJOB", "PWRDWNSYS", "RSTOBJ", "SAVOBJ", "SAVLIB", "RSTLIB", "STRSRVJOB",
       "QZSHSYSTEM", "QP0ZSYSTEM", "JAVA", "RUNJVA", "QSYGETPH", "QWTSETP", "QUSCRTUS", "QUSCHGUS", "QMHSNDPM");
-  private static final Pattern EFFECT = Pattern.compile("(?<![A-Z0-9_$#@])(" + String.join("|", OTHER_EFFECTS)
-      + ")(?![A-Z0-9_$#@])", Pattern.CASE_INSENSITIVE);
+  private static final class EffectPatternHolder {
+    static final Pattern EFFECT = Pattern.compile("(?<![A-Z0-9_$#@])(" + String.join("|", OTHER_EFFECTS)
+        + ")(?![A-Z0-9_$#@])", Pattern.CASE_INSENSITIVE);
+  }
 
   /* "SBMJOB (lines 12, 40)": the effects outside database files the source names, comments left out */
   static List<String> otherEffects(List<String> lines) {
@@ -56,7 +58,7 @@ final class FileWrites {
         if (inComment && line.startsWith("*/", i)) { inComment = false; i++; continue; }
         if (!inComment) code.append(line.charAt(i));
       }
-      java.util.regex.Matcher m = EFFECT.matcher(code);
+      java.util.regex.Matcher m = EffectPatternHolder.EFFECT.matcher(code);
       while (m.find()) {
         List<Integer> at = found.computeIfAbsent(m.group(1).toUpperCase(Locale.ROOT), k -> new java.util.ArrayList<Integer>());
         if (at.size() < 5 && !at.contains(n + 1)) at.add(n + 1);
@@ -86,22 +88,26 @@ final class FileWrites {
       String text = comment >= 0 ? line.substring(0, comment) : line;
 
       /* Fixed-form F-spec: F in column 6, file name 7-16, type 17 (I O U C), file addition 20, device 36-42 */
-      String fname = !free && text.length() > 17 ? text.substring(6, 16).trim().toUpperCase(Locale.ROOT) : "";
-      char ftype = text.length() > 17 ? Character.toUpperCase(text.charAt(16)) : ' ';
-      if (text.length() > 17 && (text.charAt(5) == 'F' || text.charAt(5) == 'f')
-          && fname.matches("[A-Z0-9_$#@]{1,10}") && "IOUC".indexOf(ftype) >= 0) {
-        String file = fname;
-        char type = ftype;
-        boolean add = text.length() > 19 && Character.toUpperCase(text.charAt(19)) == 'A';
-        String device = text.length() > 35 ? text.substring(35, Math.min(42, text.length())).trim().toUpperCase(Locale.ROOT) : "";
-        if (device.startsWith("DISK")) {
-          if (type == 'U') add(writes, file, "update");
-          if (type == 'O' || add) add(writes, file, "output");
+      if (!free && text.length() > 17 && (text.charAt(5) == 'F' || text.charAt(5) == 'f')) {
+        char ftype = Character.toUpperCase(text.charAt(16));
+        if (ftype == 'I' || ftype == 'O' || ftype == 'U' || ftype == 'C') {
+          String fname = text.substring(6, 16).trim().toUpperCase(Locale.ROOT);
+          if (isValidFileName(fname)) {
+            boolean add = text.length() > 19 && Character.toUpperCase(text.charAt(19)) == 'A';
+            String device = text.length() > 35 ? text.substring(35, Math.min(42, text.length())).trim().toUpperCase(Locale.ROOT) : "";
+            if (device.startsWith("DISK")) {
+              if (ftype == 'U') add(writes, fname, "update");
+              if (ftype == 'O' || add) add(writes, fname, "output");
+            }
+            continue;
+          }
         }
-        continue;
       }
 
-      if (dcl == null && DCL_F.matcher(text).find()) dcl = new StringBuilder();
+      if (dcl == null && trimmed.length() >= 5 && trimmed.regionMatches(true, 0, "DCL-F", 0, 5)
+          && DCL_F.matcher(text).find()) {
+        dcl = new StringBuilder();
+      }
       if (dcl != null) {
         dcl.append(' ').append(text.trim());
         if (text.contains(";")) {
@@ -119,6 +125,17 @@ final class FileWrites {
     sql(SQL_UPDATE, all, "update", writes);
     sql(SQL_DELETE, all, "delete", writes);
     return writes;
+  }
+
+  private static boolean isValidFileName(String s) {
+    int len = s.length();
+    if (len == 0 || len > 10) return false;
+    for (int i = 0; i < len; i++) {
+      char c = s.charAt(i);
+      boolean ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || c == '#' || c == '@';
+      if (!ok) return false;
+    }
+    return true;
   }
 
   private static void freeFile(String statement, Map<String, TreeSet<String>> writes) {

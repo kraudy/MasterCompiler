@@ -7,15 +7,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-
 /*
  * "Next steps for your agent", at the end of --help, --doctor and --install-skills: the command that registers MC as
  * an MCP server in each client, with this jar and this Java filled in. Each client is one row of CLIENTS: how its line
  * reads, and how it writes one environment variable and one argument; text() only fills the rows in.
  */
 final class NextSteps {
-  private static final ObjectMapper JSON = Mappers.json();
   private static final boolean WINDOWS = File.separatorChar == '\\';
 
   /* One client: its line ({env} and {command} are filled in), and how an env variable and an argument are written */
@@ -57,7 +54,7 @@ final class NextSteps {
 
   static String text(Known known) {
     Known k = known != null ? known : new Known(null, null, null, 0);
-    List<String> command = new ArrayList<String>(Arrays.asList(java(), "-jar", VscodeSetup.jarPath(), "--mcp", "--ssh"));
+    List<String> command = new ArrayList<String>(Arrays.asList(java(), "-jar", MasterCompiler.jarPath(), "--mcp", "--ssh"));
     Map<String, String> env = new LinkedHashMap<String, String>();
     if (k.connection != null) {
       command.addAll(Arrays.asList("--code4i", "--connection", k.connection));
@@ -84,7 +81,7 @@ final class NextSteps {
     }
     /* PowerShell runs a quoted program path only after & */
     String run = WINDOWS && !word(java(), false).equals(java()) ? "& " : "";
-    out.append("  Copilot    : ").append(run).append(word(java(), false)).append(" -jar ").append(word(VscodeSetup.jarPath(), false))
+    out.append("  Copilot    : ").append(run).append(word(java(), false)).append(" -jar ").append(word(MasterCompiler.jarPath(), false))
         .append(" --setup-vscode --project <repository> (in VS Code, per repository)\n");
     out.append("In each repository, set protectedLibs at setup (" + ProtectedLibs.REFUSALS + "): the top-level line "
         + ProtectedLibs.EXAMPLE + " in build.yaml, or in mc-base.yaml for a scanned project; --doctor --project <repository> "
@@ -119,14 +116,47 @@ final class NextSteps {
 
   /* A JSON string, or a shell word: quoted only when it has to be */
   static String word(String value, boolean json) {
-    if (json) {
-      try {
-        return JSON.writeValueAsString(value);
-      } catch (Exception e) {
-        return "\"" + value + "\"";
+    if (json) return jsonQuote(value);
+    if (isPlainShellWord(value)) return value;
+    return "'" + value.replace("'", WINDOWS ? "''" : "'\\''") + "'";  // PowerShell doubles a quote; POSIX shells close and reopen
+  }
+
+  private static boolean isPlainShellWord(String s) {
+    if (s.isEmpty()) return false;
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+          || c == '_' || c == '.' || c == '/' || c == ':' || c == '@' || c == '=' || c == '+' || c == ',' || c == '-';
+      if (!ok) return false;
+    }
+    return true;
+  }
+
+  private static String jsonQuote(String s) {
+    if (s == null) return "null";
+    StringBuilder sb = new StringBuilder(s.length() + 8);
+    sb.append('"');
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      switch (c) {
+        case '"':  sb.append("\\\""); break;
+        case '\\': sb.append("\\\\"); break;
+        case '\b': sb.append("\\b"); break;
+        case '\f': sb.append("\\f"); break;
+        case '\n': sb.append("\\n"); break;
+        case '\r': sb.append("\\r"); break;
+        case '\t': sb.append("\\t"); break;
+        default:
+          if (c < 0x20) {
+            sb.append("\\u00");
+            sb.append("0123456789abcdef".charAt((c >> 4) & 0xF));
+            sb.append("0123456789abcdef".charAt(c & 0xF));
+          } else {
+            sb.append(c);
+          }
       }
     }
-    if (value.matches("[A-Za-z0-9_./:@=+,-]+")) return value;
-    return "'" + value.replace("'", WINDOWS ? "''" : "'\\''") + "'";  // PowerShell doubles a quote; POSIX shells close and reopen
+    sb.append('"');
+    return sb.toString();
   }
 }

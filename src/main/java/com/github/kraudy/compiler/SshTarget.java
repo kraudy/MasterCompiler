@@ -306,12 +306,14 @@ public final class SshTarget implements AutoCloseable {
     channel.connect(connectMs);
     long limit = timeoutSeconds * 1000L;
     long start = System.currentTimeMillis();
+    long sleepMs = 5;
     while (!channel.isClosed()) {
       if (System.currentTimeMillis() - start > limit) {
         channel.disconnect();
         throw new IllegalStateException("Remote command did not finish in " + timeoutSeconds + " s: " + command);
       }
-      Thread.sleep(50);
+      Thread.sleep(sleepMs);
+      if (sleepMs < 50) sleepMs = Math.min(50, sleepMs * 2);
     }
     int status = channel.getExitStatus();
     channel.disconnect();
@@ -335,13 +337,30 @@ public final class SshTarget implements AutoCloseable {
     privateDirs = on;
   }
 
+  private static final int MAX_BATCH_CMD_BYTES = 16 * 1024;
+
+  private void execBatched(String prefix, List<String> remotePaths) throws Exception {
+    if (remotePaths.isEmpty()) return;
+    StringBuilder command = new StringBuilder(Math.min(MAX_BATCH_CMD_BYTES, prefix.length() + remotePaths.size() * 48));
+    command.append(prefix);
+    int inBatch = 0;
+    for (String path : remotePaths) {
+      String quoted = quote(path);
+      if (inBatch > 0 && command.length() + 1 + quoted.length() > MAX_BATCH_CMD_BYTES) {
+        exec(command.toString());
+        command.setLength(0);
+        command.append(prefix);
+        inBatch = 0;
+      }
+      command.append(' ').append(quoted);
+      inBatch++;
+    }
+    if (inBatch > 0) exec(command.toString());
+  }
+
   /* Only the owner reads the copy of the project on the IBM i: files 600 (directories are 700 through umask 077) */
   public void restrict(List<String> remotePaths) throws Exception {
-    for (int i = 0; i < remotePaths.size(); i += 50) {
-      StringBuilder command = new StringBuilder("chmod 600");
-      for (String path : remotePaths.subList(i, Math.min(remotePaths.size(), i + 50))) command.append(' ').append(quote(path));
-      exec(command.toString());
-    }
+    execBatched("chmod 600", remotePaths);
   }
 
   /* A file this server uses from now: only the owner reads it, and its time says it is in use (one round trip) */
@@ -385,6 +404,10 @@ public final class SshTarget implements AutoCloseable {
   public synchronized void upload(byte[] data, String remote) throws Exception {
     watchedPut(new java.io.ByteArrayInputStream(data), data.length, remote,
         "Upload of " + remote.substring(remote.lastIndexOf('/') + 1));
+  }
+
+  public synchronized void upload(java.io.InputStream in, long size, String remote) throws Exception {
+    watchedPut(in, size, remote, "Upload of " + remote.substring(remote.lastIndexOf('/') + 1));
   }
 
   /*
@@ -501,8 +524,13 @@ public final class SshTarget implements AutoCloseable {
 
   /* The path with symbolic links resolved (the server's realpath); null when it does not exist */
   public synchronized String realPath(String path) throws Exception {
-    if (stat(path) == null) return null;
-    return sftp().realpath(path);
+    if (stat(path) == null) return null;  // OpenSSH realpath may succeed when the final component is missing
+    try {
+      return sftp().realpath(path);
+    } catch (SftpException e) {
+      if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) return null;
+      throw e;
+    }
   }
 
   public synchronized void mkdirs(String dir) throws Exception {
@@ -619,15 +647,9 @@ public final class SshTarget implements AutoCloseable {
 
   /* Tag stream files as UTF-8 so the compilers read them right (SFTP leaves the default CCSID) */
   public void setUtf8(List<String> remotePaths) throws Exception {
-    for (int i = 0; i < remotePaths.size(); i += 50) {
-      String setccsid = System.getenv("MC_REMOTE_SETCCSID");  // other PASE layouts
-      StringBuilder command = new StringBuilder(setccsid != null && !setccsid.isEmpty() ? setccsid : "/QOpenSys/usr/bin/setccsid")
-          .append(" 1208");
-      for (String path : remotePaths.subList(i, Math.min(remotePaths.size(), i + 50))) {
-        command.append(' ').append(quote(path));
-      }
-      exec(command.toString());
-    }
+    String setccsid = System.getenv("MC_REMOTE_SETCCSID");  // other PASE layouts
+    String prefix = (setccsid != null && !setccsid.isEmpty() ? setccsid : "/QOpenSys/usr/bin/setccsid") + " 1208";
+    execBatched(prefix, remotePaths);
   }
 
   /* Single-quoted for the PASE shell */

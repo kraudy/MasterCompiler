@@ -54,10 +54,15 @@ public class CommandExecutor {
   /* Message ids never reported from the joblog: MC's own (SQL0443, CPC0904, CPF2407), then the spec's ignoreMessages
      (another program's messages in this job, e.g. a host server exit program's on every request) */
   private static final List<String> NOT_REPORTED = Arrays.asList("SQL0443", "CPC0904", "CPF2407");
+  private static final String DEFAULT_NOT_REPORTED = sqlList(NOT_REPORTED);
   private static final Pattern MESSAGE_ID = Pattern.compile("[A-Z][A-Z0-9]{2}[0-9A-F]{4}");
-  private String notReported = sqlList(NOT_REPORTED);
+  private String notReported = DEFAULT_NOT_REPORTED;
 
   public CommandExecutor ignoreMessages(Collection<String> ids) {
+    if (ids == null || ids.isEmpty()) {
+      notReported = DEFAULT_NOT_REPORTED;
+      return this;
+    }
     List<String> all = new ArrayList<String>(NOT_REPORTED);
     for (String id : messageIds(ids, "ignoreMessages")) if (!all.contains(id)) all.add(id);
     notReported = sqlList(all);
@@ -128,7 +133,8 @@ public class CommandExecutor {
       throw new CompilerException(progress.jobEnded ? "The build job was ended: not run: " + text
           : "Cancelled by the user (" + progress.cancelSteps + "): not run: " + text);
     }
-    Timestamp commandTime = getCurrentTime();
+    boolean runInDryRun = isLibraryListCommand(command);
+    Timestamp commandTime = (!dryRun || runInDryRun) ? getCurrentTime() : null;
     String commandString = "";
     if (debug) {
       /* Show each param's change history */
@@ -148,10 +154,12 @@ public class CommandExecutor {
     try {
       String removeXml = addedXml;
       try {
-        executeCommand(withXml != null ? withXml : commandString, commandTime, isLibraryListCommand(command), "hook", timeout);
+        executeCommand(withXml != null ? withXml : commandString, commandTime, runInDryRun, "hook", timeout);
       } catch (CompilerException e) {
         /* An RPGUnit without XMLSTMF refuses the keyword (CPD0043) before anything runs: the command as written */
-        if (withXml == null || !keywordRefused(commandTime) || testsRan(commandTime)) throw e;
+        if (withXml == null) throw e;
+        List<BuildReport.JoblogMessage> joblog = getJoblogMessages(commandTime);
+        if (!keywordRefused(joblog) || testsRan(joblog)) throw e;
         addedXml = null;
         withXml = null;
         executeCommand(commandString, getCurrentTime(), false, "hook", timeout);
@@ -160,7 +168,7 @@ public class CommandExecutor {
             getJoblogMessages(commandTime)));
         if (removeXml != null && !jobEnded()) RpgUnit.remove(connection, removeXml);
       }
-      hooksRun.add((dryRun && !isLibraryListCommand(command) ? "planned: " : "ok: ") + CommandStringParser.toPasteable(commandString)
+      hooksRun.add((dryRun && !runInDryRun ? "planned: " : "ok: ") + CommandStringParser.toPasteable(commandString)
           + (timeout > 0 ? " (timeout " + timeout + " s)" : ""));
     } catch (CompilerException e) {
       /* ignore: [CPF2105, ...] on the hook, like MONMSG */
@@ -198,7 +206,7 @@ public class CommandExecutor {
         deleteObject(key);
       } else if (key.getObjectTypeEnum() == ObjectType.BNDDIR) {
         logger.info("Binding directory exists, kept: " + key.asString());
-        key.setLastBuild(getCurrentTime());
+        if (!dryRun) key.setLastBuild(getCurrentTime());
         return;
       }
       /* SQL tables are never dropped: CREATE OR REPLACE keeps the rows, a plain CREATE fails instead */
@@ -208,7 +216,7 @@ public class CommandExecutor {
       }
     }
 
-    Timestamp commandTime = getCurrentTime();
+    Timestamp commandTime = dryRun ? null : getCurrentTime();
     String commandString = "";
     if (debug) {
       /* Show each param's change history */
@@ -229,7 +237,7 @@ public class CommandExecutor {
     }
 
     /* Set build time */
-    key.setLastBuild(commandTime);
+    if (!dryRun) key.setLastBuild(commandTime);
     key.setObjectExists(true);
   }
 
@@ -241,17 +249,17 @@ public class CommandExecutor {
   }
 
   /* CPD0043 (keyword not valid) naming XMLSTMF since then: the command was refused as a whole */
-  private boolean keywordRefused(Timestamp since) {
-    for (BuildReport.JoblogMessage m : getJoblogMessages(since)) {
-      if ("CPD0043".equals(m.id) && m.text != null && m.text.toUpperCase().contains("XMLSTMF")) return true;
+  private static boolean keywordRefused(List<BuildReport.JoblogMessage> messages) {
+    for (BuildReport.JoblogMessage m : messages) {
+      if ("CPD0043".equals(m.id) && m.text != null && Utilities.containsIgnoreCase(m.text, "XMLSTMF")) return true;
     }
     return false;
   }
 
   /* A test summary in the joblog since then: RUCALLTST did run, so it must not run again */
-  private boolean testsRan(Timestamp since) {
+  private static boolean testsRan(List<BuildReport.JoblogMessage> messages) {
     BuildReport.TestRun probe = new BuildReport.TestRun();
-    for (BuildReport.JoblogMessage m : getJoblogMessages(since)) if (RpgUnit.summary(m.text, probe)) return true;
+    for (BuildReport.JoblogMessage m : messages) if (RpgUnit.summary(m.text, probe)) return true;
     return false;
   }
 

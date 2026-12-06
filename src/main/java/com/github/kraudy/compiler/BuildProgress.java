@@ -90,11 +90,23 @@ final class BuildProgress {
     return statement != null;
   }
 
-  void finish(String state, BuildReport report, String error) {
+  synchronized void finish(String state, BuildReport report, String error) {
     this.report = report;
     this.error = error;
     this.finished = System.currentTimeMillis();
     this.state = state;
+    notifyAll();
+  }
+
+  /* Wait until no longer running or maxMs elapses (maxMs <= 0 returns immediately) */
+  synchronized void awaitFinish(long maxMs) throws InterruptedException {
+    if (maxMs <= 0 || !isRunning()) return;
+    long deadline = System.currentTimeMillis() + maxMs;
+    while (isRunning()) {
+      long remaining = deadline - System.currentTimeMillis();
+      if (remaining <= 0) return;
+      wait(remaining);
+    }
   }
 
   /* What it does now, for the agent to tell the user */

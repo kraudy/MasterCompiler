@@ -131,13 +131,17 @@ final class ScreenTools {
   /* Object types a job keeps activated: a session that ran one before its rebuild still runs the old copy */
   private static final Set<String> ACTIVATED = new java.util.HashSet<String>(java.util.Arrays.asList("PGM", "SRVPGM"));
 
+  static boolean hasOpenSession() {
+    Screen5250 open = session;
+    return open != null && !open.closed();
+  }
+
   /*
    * A build's report targets ([{target, status}]): the programs and service programs it replaced while a 5250 session
    * is open (NAME *TYPE), also kept for that session's screens; empty with no session open
    */
   static List<String> built(JsonNode targets) {
-    Screen5250 open = session;
-    if (open == null || open.closed()) return new java.util.ArrayList<String>();
+    if (!hasOpenSession()) return new java.util.ArrayList<String>();
     List<String> names = replacedObjects(targets);
     rebuiltSinceOpen.addAll(names);
     return names;

@@ -224,6 +224,25 @@ public class SpecGeneratorTest {
         "nothing built: no duplicate warning");
   }
 
+  @Test
+  void tobiConverterPrefersExactCaseMatchOverCaseInsensitiveCollision(@TempDir Path dir) throws Exception {
+    Path lower = dir.resolve("foo.rpgle");
+    Path upper = dir.resolve("FOO.RPGLE");
+    Files.write(lower, "**free\nreturn;\n".getBytes(StandardCharsets.UTF_8));
+    Files.write(upper, "**free\nreturn;\n".getBytes(StandardCharsets.UTF_8));
+    if (Files.isSameFile(lower, upper)) return;  // case-insensitive filesystem: no collision possible
+
+    Files.write(dir.resolve("Rules.mk"), "FOO.PGM: foo.rpgle\n".getBytes(StandardCharsets.UTF_8));
+    BuildSpec lowerSpec = new TobiConverter(false).convert(dir.toString(), null);
+    TargetKey lowerKey = lowerSpec.targets.keySet().iterator().next();
+    assertEquals("foo.rpgle", lowerKey.getStreamFile());
+
+    Files.write(dir.resolve("Rules.mk"), "FOO.PGM: FOO.RPGLE\n".getBytes(StandardCharsets.UTF_8));
+    BuildSpec upperSpec = new TobiConverter(false).convert(dir.toString(), null);
+    TargetKey upperKey = upperSpec.targets.keySet().iterator().next();
+    assertEquals("FOO.RPGLE", upperKey.getStreamFile());
+  }
+
   private static int indexOfContaining(List<String> order, String fragment) {
     for (int i = 0; i < order.size(); i++) {
       if (order.get(i).contains(fragment)) return i;

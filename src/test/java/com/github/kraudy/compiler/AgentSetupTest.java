@@ -89,6 +89,7 @@ public class AgentSetupTest {
     /* PowerShell doubles a quote inside quotes; POSIX shells close and reopen them */
     assertEquals(File.separatorChar == '\\' ? "'it''s'" : "'it'\\''s'", NextSteps.word("it's", false));
     assertEquals("\"a \\\"b\\\"\"", NextSteps.word("a \"b\"", true));
+    assertEquals("\"a\\tb\\nc\\\\d\\u0001\"", NextSteps.word("a\tb\nc\\d\u0001", true));
   }
 
   @Test

@@ -140,15 +140,92 @@
                   <artifact>net.sf.jt400:jt400</artifact>
                   <excludes>
                     <exclude>com/ibm/as400/vaccess/**</exclude>
+                    <exclude>com/ibm/as400/resource/**</exclude>
+                    <exclude>com/ibm/as400/data/**</exclude>
                     <exclude>com/ibm/as400/util/**</exclude>
                     <exclude>com/ibm/as400/micro/**</exclude>
                     <exclude>com/ibm/as400/access/jdbcClient/**</exclude>
-                    <exclude>com/ibm/as400/access/*BeanInfo.class</exclude>
+                    <exclude>com/ibm/as400/access/list/**</exclude>
+                    <exclude>com/ibm/as400/access/*ConnectionPool*.class</exclude>
+                    <exclude>com/ibm/as400/access/ConnectionList.class</exclude>
+                    <exclude>com/ibm/as400/access/ConnectionList$*.class</exclude>
+                    <exclude>com/ibm/as400/access/PoolConnectionEventListener*.class</exclude>
+                    <exclude>com/ibm/as400/access/PoolItem.class</exclude>
+                    <exclude>com/ibm/as400/access/PoolItem$*.class</exclude>
+                    <exclude>com/ibm/as400/access/PoolMaintenance*.class</exclude>
+                    <exclude>com/ibm/as400/access/AS400JDBCManagedDataSource*.class</exclude>
+                    <exclude>com/ibm/as400/access/AS400JDBCObjectFactory*.class</exclude>
+                    <exclude>com/ibm/as400/access/AS400ObjectFactory*.class</exclude>
+                    <exclude>com/ibm/as400/access/JobList*.class</exclude>
+                    <exclude>com/ibm/as400/access/JobEnumeration*.class</exclude>
+                    <exclude>com/ibm/as400/access/ObjectList*.class</exclude>
+                    <exclude>com/ibm/as400/access/ObjectDescriptionEnumeration*.class</exclude>
+                    <exclude>com/ibm/as400/access/UserList*.class</exclude>
+                    <exclude>com/ibm/as400/access/UserEnumeration*.class</exclude>
+                    <exclude>com/ibm/as400/access/UserGroup*.class</exclude>
+                    <exclude>com/ibm/as400/access/SystemPool*.class</exclude>
+                    <exclude>com/ibm/as400/access/SystemStatus*.class</exclude>
+                    <exclude>com/ibm/as400/access/SSTS*.class</exclude>
+                    <exclude>com/ibm/as400/access/Subsystem*.class</exclude>
+                    <exclude>com/ibm/as400/access/ClusteredHashTable*.class</exclude>
+                    <exclude>com/ibm/as400/access/JavaApplicationCall*.class</exclude>
+                    <exclude>com/ibm/as400/access/ISeriesPrinter*.class</exclude>
+                    <exclude>com/ibm/as400/access/Print*</exclude>
+                    <exclude>com/ibm/as400/access/Spooled*</exclude>
+                    <exclude>com/ibm/as400/access/OutputQueue*</exclude>
+                    <exclude>com/ibm/as400/access/WriterJob*</exclude>
+                    <exclude>com/ibm/as400/access/AFP*</exclude>
+                    <exclude>com/ibm/as400/access/SCS*</exclude>
+                    <exclude>com/ibm/as400/access/PSPrintObjectListListener*</exclude>
+                    <exclude>com/ibm/as400/access/NPAttr*</exclude>
+                    <exclude>com/ibm/as400/access/NPCP*</exclude>
+                    <exclude>com/ibm/as400/access/NPConversation*</exclude>
+                    <exclude>com/ibm/as400/access/NPSystem*</exclude>
+                    <exclude>com/ibm/as400/access/NPConstants*</exclude>
+                    <exclude>com/ibm/as400/access/NPDataAnalyzer*</exclude>
+                    <exclude>com/ibm/as400/access/NetServer*</exclude>
+                    <exclude>com/ibm/as400/access/ISeriesNetServer*</exclude>
+                    <exclude>com/ibm/as400/access/DQ*</exclude>
+                    <exclude>com/ibm/as400/access/DataQueue*</exclude>
+                    <exclude>com/ibm/as400/access/KeyedDataQueue*</exclude>
+                    <exclude>com/ibm/as400/access/BaseDataQueue*</exclude>
+                    <exclude>com/ibm/as400/access/FTP*</exclude>
+                    <exclude>com/ibm/as400/access/AS400FTP*</exclude>
+                    <exclude>com/ibm/as400/access/Generate*</exclude>
+                    <exclude>com/ibm/as400/access/ValidationList*</exclude>
+                    <exclude>com/ibm/as400/access/AS400JDBCRowSet*</exclude>
+                    <exclude>**/*BeanInfo*.class</exclude>
                     <exclude>com/ibm/as400/access/*.gif</exclude>
                     <exclude>com/ibm/as400/access/*.png</exclude>
                     <exclude>utilities/**</exclude>
                     <exclude>license.html</exclude>
                   </excludes>
+                </filter>
+                <filter>
+                  <artifact>org.yaml:snakeyaml</artifact>
+                  <excludes>
+                    <exclude>org/yaml/snakeyaml/Yaml*.class</exclude>
+                    <exclude>org/yaml/snakeyaml/TypeDescription.class</exclude>
+                    <exclude>org/yaml/snakeyaml/constructor/**</exclude>
+                    <exclude>org/yaml/snakeyaml/representer/**</exclude>
+                    <exclude>org/yaml/snakeyaml/introspector/**</exclude>
+                    <exclude>org/yaml/snakeyaml/extensions/**</exclude>
+                    <exclude>org/yaml/snakeyaml/composer/**</exclude>
+                    <exclude>org/yaml/snakeyaml/env/**</exclude>
+                    <exclude>org/yaml/snakeyaml/internal/**</exclude>
+                  </excludes>
+                </filter>
+                <filter>
+                  <artifact>com.github.mwiede:jsch</artifact>
+                  <excludes>
+                    <exclude>com/jcraft/jsch/bc/**</exclude>
+                  </excludes>
+                </filter>
+                <filter>
+                  <artifact>io.github.theprez:jcmdutils</artifact>
+                  <includes>
+                    <include>com/github/theprez/jcmdutils/StringUtils*.class</include>
+                  </includes>
                 </filter>
                 <filter>
                   <artifact>*:*</artifact>
@@ -157,6 +234,8 @@
                     <exclude>META-INF/*.SF</exclude>
                     <exclude>META-INF/*.DSA</exclude>
                     <exclude>META-INF/*.RSA</exclude>
+                    <exclude>**/OSGI-INF/**</exclude>
+                    <exclude>**/module-info.class</exclude>
                   </excludes>
                 </filter>
               </filters>

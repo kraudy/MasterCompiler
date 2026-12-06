@@ -95,6 +95,54 @@ public class Utilities {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\u000B';
   }
 
+  /* Java 8 fast literal helpers (avoid JDK 8 String.replace(CharSequence, CharSequence) Pattern.compile) */
+  static String removeChar(String s, char ch) {
+    if (s == null) return null;
+    int first = s.indexOf(ch);
+    if (first < 0) return s;
+    int len = s.length();
+    StringBuilder sb = new StringBuilder(len - 1);
+    sb.append(s, 0, first);
+    for (int i = first + 1; i < len; i++) {
+      char c = s.charAt(i);
+      if (c != ch) sb.append(c);
+    }
+    return sb.toString();
+  }
+
+  static String replaceLiteral(String s, String target, String replacement) {
+    if (s == null || target.isEmpty()) return s;
+    int pos = s.indexOf(target);
+    if (pos < 0) return s;
+    int tLen = target.length();
+    StringBuilder sb = new StringBuilder(s.length() + 16);
+    int start = 0;
+    do {
+      sb.append(s, start, pos).append(replacement);
+      start = pos + tLen;
+      pos = s.indexOf(target, start);
+    } while (pos >= 0);
+    sb.append(s, start, s.length());
+    return sb.toString();
+  }
+
+  static boolean containsIgnoreCase(String haystack, String needle) {
+    if (haystack == null || needle == null) return false;
+    int nLen = needle.length();
+    if (nLen == 0) return true;
+    int limit = haystack.length() - nLen;
+    if (limit < 0) return false;
+    char firstLower = Character.toLowerCase(needle.charAt(0));
+    char firstUpper = Character.toUpperCase(needle.charAt(0));
+    for (int i = 0; i <= limit; i++) {
+      char c = haystack.charAt(i);
+      if ((c == firstLower || c == firstUpper) && haystack.regionMatches(true, i, needle, 0, nLen)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static String resolveFullPath(String baseDir, String streamFile) {
     if (streamFile == null) return baseDir;
     String rel = textOf(streamFile);
@@ -562,6 +610,7 @@ public class Utilities {
 
   /* A QUOTED_TEXT value as it goes into QCMDEXC('...'): in doubled quotes, each quote in it as four */
   static String quotedText(String value) {
+    if (value.indexOf('\'') < 0) return "''" + value + "''";
     return "''" + QUOTE.matcher(value).replaceAll("''''") + "''";
   }
 
@@ -572,6 +621,7 @@ public class Utilities {
   static String unquotedText(String stored) {
     String s = stored.trim();
     if (s.length() >= 4 && s.startsWith("''") && s.endsWith("''")) s = s.substring(2, s.length() - 2);
+    if (s.indexOf('\'') < 0) return s;
     return LONE_QUOTE.matcher(s).replaceAll("'");
   }
   private static final Pattern LONE_QUOTE = Pattern.compile("(?<!')''''(?!')");
@@ -579,8 +629,8 @@ public class Utilities {
   /* The text a quoted value holds, however it is held: MC's stored form, CL's ('it''s') or plain (a path, read as is) */
   static String textOf(String value) {
     String s = value.trim();
-    if (s.length() >= 4 && s.startsWith("''") && s.endsWith("''")) return s.substring(2, s.length() - 2).replace("''''", "'");
-    if (s.length() >= 2 && s.startsWith("'") && s.endsWith("'")) return s.substring(1, s.length() - 1).replace("''", "'");
+    if (s.length() >= 4 && s.startsWith("''") && s.endsWith("''")) return replaceLiteral(s.substring(2, s.length() - 2), "''''", "'");
+    if (s.length() >= 2 && s.startsWith("'") && s.endsWith("'")) return replaceLiteral(s.substring(1, s.length() - 1), "''", "'");
     return s;
   }
 

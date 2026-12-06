@@ -30,23 +30,25 @@ import com.sun.net.httpserver.HttpServer;
  * Neither available (no desktop, no URL elicitation): refused, with why.
  */
 final class SecretPrompt {
-  private static final ObjectMapper mapper = Mappers.json();
   static final int WAIT_SECONDS = 300;
 
-  private static volatile JsonNode capabilities = mapper.createObjectNode();
+  private static volatile JsonNode capabilities;
   private static volatile Consumer<String> sender;
   private static volatile boolean noPrompts;  // --batch: nobody to type a secret
   private static volatile boolean gone;       // the client's input ended: nobody opens a page any more
   private static final Map<String, CompletableFuture<JsonNode>> pending = new ConcurrentHashMap<String, CompletableFuture<JsonNode>>();
   private static final AtomicInteger ids = new AtomicInteger();
-  private static final SecureRandom random = new SecureRandom();
+
+  private static final class RandomHolder {
+    static final SecureRandom INSTANCE = new SecureRandom();
+  }
 
   private SecretPrompt() {}
 
   /* initialize: what the client can do */
   static void client(JsonNode params) {
     JsonNode caps = params.path("capabilities");
-    capabilities = caps.isObject() ? caps : mapper.createObjectNode();
+    capabilities = caps.isObject() ? caps : Mappers.json().createObjectNode();
     gone = false;
   }
 
@@ -55,8 +57,11 @@ final class SecretPrompt {
     gone = true;
     for (String id : pending.keySet()) {
       CompletableFuture<JsonNode> waiting = pending.remove(id);
-      if (waiting != null) waiting.complete(mapper.createObjectNode().set("error",
-          mapper.createObjectNode().put("message", "the client's input ended")));
+      if (waiting != null) {
+        ObjectMapper m = Mappers.json();
+        waiting.complete(m.createObjectNode().set("error",
+            m.createObjectNode().put("message", "the client's input ended")));
+      }
     }
   }
 
@@ -80,7 +85,8 @@ final class SecretPrompt {
   }
 
   static boolean urlElicitation() {
-    return !noPrompts && !gone && capabilities.path("elicitation").has("url") && sender != null;
+    JsonNode caps = capabilities;
+    return !noPrompts && !gone && caps != null && caps.path("elicitation").has("url") && sender != null;
   }
 
   static boolean desktop() {
@@ -124,9 +130,8 @@ final class SecretPrompt {
 
   private static char[] askByUrl(String title, String label, int maxLength) throws Exception {
     byte[] bytes = new byte[24];
-    random.nextBytes(bytes);
-    StringBuilder token = new StringBuilder();
-    for (byte b : bytes) token.append(String.format("%02x", b));
+    RandomHolder.INSTANCE.nextBytes(bytes);
+    String token = Utilities.hexLower(bytes);
     String path = "/mc-secret/" + token;
     CompletableFuture<char[]> typed = new CompletableFuture<char[]>();
     HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
@@ -135,6 +140,7 @@ final class SecretPrompt {
     String url = "http://127.0.0.1:" + server.getAddress().getPort() + path;
     String elicitation = token.substring(0, 16);
     long deadline = System.currentTimeMillis() + WAIT_SECONDS * 1000L;  // the user's whole answer, page included
+    ObjectMapper mapper = Mappers.json();
     try {
       ObjectNode request = mapper.createObjectNode();
       String id = "mc-elicit-" + ids.incrementAndGet();

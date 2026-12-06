@@ -1325,14 +1325,28 @@ public class SshMcpProxy {
          */
         synchronized (s) {
           if (s.ending != null) continue;
-          if (!response.has("method")) s.inFlight.remove(response.path("id").toString());  // an answer, not MC's own request
-          if (buildCalls.remove(response.path("id").toString())) {
+          String respId = response.path("id").toString();
+          if (!response.has("method")) s.inFlight.remove(respId);  // an answer, not MC's own request
+          boolean mutated = false;
+          if (buildCalls.remove(respId)) {
             noteBuild(response);
-            line = withScreenHint(line);
+            String hinted = withScreenHint(line);
+            if (hinted != line) { line = hinted; mutated = true; }
           }
-          if (!pendingStatus.isEmpty()) line = afterStatus(line);
-          if (!pendingResults.isEmpty()) line = afterResults(line);
-          send(pendingImports.isEmpty() ? line : afterImport(line));
+          if (!pendingStatus.isEmpty() && pendingStatus.contains(respId)) {
+            line = afterStatus(line);
+            mutated = true;
+          }
+          if (!pendingResults.isEmpty() && pendingResults.containsKey(respId)) {
+            line = afterResults(line);
+            mutated = true;
+          }
+          if (!pendingImports.isEmpty() && pendingImports.containsKey(respId)) {
+            line = afterImport(line);
+            mutated = true;
+          }
+          if (mutated) send(line);
+          else channel.write(response);
         }
       }
     } catch (Exception e) {
@@ -1562,8 +1576,7 @@ public class SshMcpProxy {
       ((ObjectNode) report).put("downloadedToThisPC", downloaded);
       ImportDest.copy(args, (ObjectNode) report, project);  // dest: a folder on this PC too
       ((ObjectNode) result.path("content").path(0)).put("text",
-          new com.fasterxml.jackson.databind.ObjectMapper().enable(com.fasterxml.jackson.databind.SerializationFeature.INDENT_OUTPUT)
-              .writeValueAsString(report));
+          Mappers.prettyJson().writeValueAsString(report));
       return mapper.writeValueAsString(response);
     } catch (Exception e) {
       logger.error("Could not download the imported sources", e);
@@ -1721,7 +1734,8 @@ public class SshMcpProxy {
       TarWriter tar = new TarWriter(own ? 0600 : 0644);  // MC's own copy is private to the SSH user
       for (Map.Entry<String, File> file : changed.entrySet()) tar.add(file.getKey(), file.getValue());
       String archive = remoteDir + "/.mc-sync.tar";
-      ssh.upload(tar.finish(), archive);
+      java.io.InputStream archiveStream = tar.finishStream();
+      ssh.upload(archiveStream, tar.size(), archive);
       logger.info("Unpacking the tar on the IBM i");
       ssh.exec("cd " + SshTarget.quote(remoteDir) + " && " + (own ? "umask 077 && " : "") + env("MC_REMOTE_TAR", "/QOpenSys/usr/bin/tar")
           + " -xf .mc-sync.tar; status=$?; rm -f .mc-sync.tar; exit $status");
@@ -1928,14 +1942,11 @@ public class SshMcpProxy {
 
   /* SHA-256 of a file on the IBM i (sha256sum, else PASE's csum); null when neither can run */
   static String remoteSha256(SshTarget ssh, String path) {
-    String quoted = SshTarget.quote(path);
-    for (String command : new String[] { "sha256sum " + quoted, "/QOpenSys/pkgs/bin/sha256sum " + quoted,
-        "/QOpenSys/usr/bin/csum -h SHA256 " + quoted }) {
-      String out = ssh.execQuiet(command);
-      java.util.regex.Matcher found = out == null ? null : SHA256_HEX.matcher(out);
-      if (found != null && found.find()) return found.group(1).toLowerCase(java.util.Locale.ROOT);
-    }
-    return null;
+    String q = SshTarget.quote(path);
+    String out = ssh.execQuiet("sha256sum " + q + " || /QOpenSys/pkgs/bin/sha256sum " + q
+        + " || /QOpenSys/usr/bin/csum -h SHA256 " + q);
+    java.util.regex.Matcher found = out == null ? null : SHA256_HEX.matcher(out);
+    return found != null && found.find() ? found.group(1).toLowerCase(java.util.Locale.ROOT) : null;
   }
 
   /* Tries of java -version: a first start on a busy IBM i can fail once (a slow JVM, a channel refused) */

@@ -15,7 +15,6 @@ import java.nio.file.StandardCopyOption;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ibm.as400.access.AS400;
@@ -30,7 +29,6 @@ import com.ibm.as400.access.ConnectionListener;
  */
 final class HostConnections {
   private static final Logger logger = LoggerFactory.getLogger(HostConnections.class);
-  private static final ObjectMapper mapper = Mappers.json();
 
   enum Purpose {
     BUILD, READ_ONLY, MONITOR, COPY, COMMAND, FILES;
@@ -226,7 +224,7 @@ final class HostConnections {
 
   /* For status: each connection, open or not, and the opens since the server started */
   synchronized ObjectNode toJson() {
-    ObjectNode result = mapper.createObjectNode();
+    ObjectNode result = Mappers.json().createObjectNode();
     result.put("mode", mode.name().toLowerCase(java.util.Locale.ROOT).replace('_', '-'));
     int open = 0;
     ArrayNode list = result.putArray("connections");

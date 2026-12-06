@@ -184,25 +184,43 @@ public class SourceDescriptor {
     return pathLastEdit(resolveFullPath(baseDirectory, key.getStreamFile()));
   }
 
+  private static final Timestamp MISSING_TIMESTAMP = new Timestamp(0L);
+  private java.util.Map<String, Timestamp> editCache;
+
+  void beginEditCache() {
+    this.editCache = new java.util.HashMap<String, Timestamp>();
+  }
+
+  void endEditCache() {
+    this.editCache = null;
+  }
+
   public Timestamp pathLastEdit(String fullPath) {
     if (fullPath == null || fullPath.isEmpty()) return null;
+    java.util.Map<String, Timestamp> cache = this.editCache;
+    if (cache != null) {
+      Timestamp cached = cache.get(fullPath);
+      if (cached != null) return cached == MISSING_TIMESTAMP ? null : cached;
+    }
 
+    Timestamp found = null;
     File local = new File(fullPath);
     if (local.isFile()) {
       long ms = local.lastModified();
-      return ms > 0 ? new Timestamp(ms) : null;
+      found = ms > 0 ? new Timestamp(ms) : null;
+    } else if (system != null) {
+      try {
+        IFSFile remote = new IFSFile(system, fullPath);
+        if (remote.exists()) {
+          long ms = remote.lastModified();
+          found = ms > 0 ? new Timestamp(ms) : null;
+        }
+      } catch (Exception e) {
+        if (debug) logger.info("IFS lastModified failed for {}: {}", fullPath, e.toString());
+      }
     }
-
-    if (system == null) return null;
-    try {
-      IFSFile remote = new IFSFile(system, fullPath);
-      if (!remote.exists()) return null;
-      long ms = remote.lastModified();
-      return ms > 0 ? new Timestamp(ms) : null;
-    } catch (Exception e) {
-      if (debug) logger.info("IFS lastModified failed for {}: {}", fullPath, e.toString());
-      return null;
-    }
+    if (cache != null) cache.put(fullPath, found != null ? found : MISSING_TIMESTAMP);
+    return found;
   }
 
   static String resolveFullPath(String baseDir, String streamFile) {

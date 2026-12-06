@@ -201,7 +201,8 @@ public class McpServer {
     return callTool(params);
   }
 
-  private ObjectNode cachedToolsList;
+  private volatile ObjectNode cachedToolsList;
+  private String appliedLiblHooks;
 
   void close() {
     if (router != null) router.close();
@@ -247,9 +248,10 @@ public class McpServer {
   /* The input ended (--exit-on-eof drain): a build or run_command still running ends before the connection closes */
   private void awaitWork(RpcChannel client) throws InterruptedException {
     for (BuildProgress work : new BuildProgress[] { lastBuild, commandRun }) {
-      if (work == null || !work.isRunning() || client.drainLeft() == 0) continue;
+      long left = client.drainLeft();
+      if (work == null || !work.isRunning() || left <= 0) continue;
       logger.info("Input ended: waiting for {} to end before closing the connection (--drain-timeout)", work.id);
-      while (work.isRunning() && client.drainLeft() > 0) Thread.sleep(200);
+      work.awaitFinish(left);
     }
   }
 
@@ -1573,8 +1575,7 @@ public class McpServer {
 
   /* The report when it ended within 'wait' seconds; else where it is now */
   private ObjectNode awaitBuild(BuildProgress build, int wait) throws Exception {
-    long until = System.currentTimeMillis() + wait * 1000L;
-    while (build.isRunning() && System.currentTimeMillis() < until) Thread.sleep(200);
+    if (wait > 0) build.awaitFinish(wait * 1000L);
     if (!build.isRunning()) {
       if (build.result != null) return build.result;
       ObjectNode ended = build.toJson();
@@ -1677,8 +1678,7 @@ public class McpServer {
     } else {
       build.cancelSteps = "stopped between commands";
     }
-    long until = System.currentTimeMillis() + 15_000;
-    while (build.isRunning() && System.currentTimeMillis() < until) Thread.sleep(200);
+    build.awaitFinish(15_000L);
     result.set(what.key, build.toJson());
     result.put("stopped", build.cancelSteps);
     result.put("next", build.isRunning() ? what.ending : what.stopped);
@@ -1708,7 +1708,13 @@ public class McpServer {
   private ObjectNode build(JsonNode args, boolean dryRun, BuildProgress progress) throws Exception {
     connect();
     List<CommandObject> libraries = callLibraries(args);  // wrong names: refused before anything runs
-    if (libraries.isEmpty()) return built(args, dryRun, progress, libraries);
+    if (libraries.isEmpty()) {
+      try {
+        return built(args, dryRun, progress, libraries);
+      } finally {
+        appliedLiblHooks = null;
+      }
+    }
     /* this call's curlib / libl: the job's own library list comes back after it, for the next call */
     String before = SqlTools.libraryListCommand(connection, true);
     ObjectNode result;
@@ -1716,6 +1722,7 @@ public class McpServer {
     try {
       result = built(args, dryRun, progress, libraries);
     } finally {
+      appliedLiblHooks = null;
       try (PreparedStatement ps = connection.prepareStatement("CALL QSYS2.QCMDEXC(?)")) {
         ps.setString(1, before);
         ps.execute();
@@ -1783,7 +1790,9 @@ public class McpServer {
       if (!foreign.isEmpty()) report.wouldReplace = foreign;
     }
     FormerTargets.update(projectDir(), report);  // before compact: every current target is still listed
-    if (!dryRun) report.screenSession = ScreenTools.sessionHint(ScreenTools.built(pretty.valueToTree(report.targets)));
+    if (!dryRun && ScreenTools.hasOpenSession()) {
+      report.screenSession = ScreenTools.sessionHint(ScreenTools.built(pretty.valueToTree(report.targets)));
+    }
     report.compact(args.path("minSeverity").asInt(20), args.path("showSkipped").asBoolean(false));
     report.externalCount = report.external.size();
     if (!args.path("showExternal").asBoolean(false)) report.hideExternal();
@@ -2360,10 +2369,8 @@ public class McpServer {
   private void connectWithLibraryList(BuildSpec loaded) throws Exception {
     connect();
     if (readOnlyMode) return;  // its library list is the libraries it reads
-    CommandExecutor executor = new CommandExecutor(connection, parser.isDebug(), parser.isVerbose(), false);
-    for (CommandObject hook : MasterCompiler.libraryHooks(parser, MasterCompiler.code4i(parser))) {
-      executor.executeCommand(hook);
-    }
+    List<CommandObject> toApply = new ArrayList<CommandObject>(
+        MasterCompiler.libraryHooks(parser, MasterCompiler.code4i(parser)));
     BuildSpec spec = loaded;
     if (spec == null) {
       try {
@@ -2371,12 +2378,27 @@ public class McpServer {
       } catch (Exception noSpecYet) {
         File settings = specSettingsFile();
         if (settings != null && settings.isFile()) throw noSpecYet;
-        return;  // e.g. an empty repository import_source is filling
+        spec = null;  // e.g. an empty repository import_source is filling
       }
     }
-    for (CommandObject hook : spec.before) {
-      if (CommandExecutor.isLibraryListCommand(hook)) executor.executeCommand(hook);
+    if (spec != null) {
+      for (CommandObject hook : spec.before) {
+        if (CommandExecutor.isLibraryListCommand(hook)) toApply.add(hook);
+      }
     }
+    StringBuilder key = new StringBuilder();
+    for (CommandObject hook : toApply) {
+      if (key.length() > 0) key.append('\n');
+      key.append(hook.getCommandStringWithoutSummary());
+    }
+    String signature = key.toString();
+    if (signature.equals(appliedLiblHooks)) return;
+    appliedLiblHooks = null;
+    if (!toApply.isEmpty()) {
+      CommandExecutor executor = new CommandExecutor(connection, parser.isDebug(), parser.isVerbose(), false);
+      for (CommandObject hook : toApply) executor.executeCommand(hook);
+    }
+    appliedLiblHooks = signature;
   }
 
   private List<String> objectsArg(JsonNode args) {
@@ -2583,9 +2605,10 @@ public class McpServer {
       result.put("state", "ready");
       result.put("user", system.getUserId());
       result.put("system", system.getSystemName());
-      result.put("currentLibrary", currentLibrary());
-      result.put("libraryList", String.join(" ", SqlTools.libraryList(connection)));
-      result.put("libraryListCommand", SqlTools.libraryListCommand(connection));  // the same for another job (screen_open)
+      SqlTools.LibraryListState libState = SqlTools.libraryListState(connection);
+      result.put("currentLibrary", libState.currentLibrary);
+      result.put("libraryList", String.join(" ", libState.libraryList));
+      result.put("libraryListCommand", libState.command);  // the same for another job (screen_open)
       Integer screens = screenCcsid();
       if (screens != null) result.put("screenCcsid", screens);
       ArrayNode orphans = orphanedJobs;
@@ -2639,15 +2662,17 @@ public class McpServer {
     return null;
   }
 
-  /* Reads spec settings (before library-list hooks, uploadFolders) even before sources exist (e.g. open_project sync: false) */
+  /* Reads spec settings (before library-list hooks, uploadFolders) without scanning sources in --scan / --from-tobi */
   private BuildSpec loadSpecOrSettings() throws Exception {
-    try {
-      return loadSpec();
-    } catch (Exception noSpec) {
-      File base = parser.hasScan() ? specSettingsFile() : null;
-      if (base == null || !base.isFile()) throw noSpec;
-      return Utilities.deserializeOverlay(base.getPath());
+    if (!parser.hasProject()) return new BuildSpec();
+    if (parser.hasScan()) {
+      File base = specSettingsFile();
+      return base != null && base.isFile() ? Utilities.deserializeOverlay(base.getPath()) : new BuildSpec();
     }
+    if (parser.hasTobi()) {
+      return new BuildSpec();
+    }
+    return loadSpec();
   }
 
   /* What a refusal for missing protectedLibs asks for: the line, and the file on the user's PC it goes in */
@@ -2774,13 +2799,15 @@ public class McpServer {
     }
     SqlTools rowTools = queryTools(null);
     List<java.util.Map<String, java.util.Map<String, String>>> before = new java.util.ArrayList<java.util.Map<String, java.util.Map<String, String>>>();
-    try {
-      Connection reader = readOnlyConnection();
-      for (RowChanges check : checks) before.add(check.snapshot(rowTools, reader));
-    } catch (IllegalArgumentException e) {
-      return toolResult("checkRows: " + e.getMessage(), true);
-    } catch (java.sql.SQLException e) {
-      return toolResult("checkRows: SQL error " + e.getSQLState() + " (" + e.getErrorCode() + "): " + e.getMessage(), true);
+    if (!checks.isEmpty()) {
+      try {
+        Connection reader = readOnlyConnection();
+        for (RowChanges check : checks) before.add(check.snapshot(rowTools, reader));
+      } catch (IllegalArgumentException e) {
+        return toolResult("checkRows: " + e.getMessage(), true);
+      } catch (java.sql.SQLException e) {
+        return toolResult("checkRows: SQL error " + e.getSQLState() + " (" + e.getErrorCode() + "): " + e.getMessage(), true);
+      }
     }
     if (!args.path("confirm").asBoolean(false)) {
       if (!checks.isEmpty()) {
@@ -2928,6 +2955,7 @@ public class McpServer {
     try {
       return runConfirmed(command, ignorable, timeout, executor, progress, qsh, result);
     } finally {
+      appliedLiblHooks = null;  // any CL command may change the job's library list
       /* whatever happened: the file goes (through the file system, also when the job was ended), the variable back */
       if (qsh != null && !qsh.close(connection, ifsDeleter())) connectionGone = true;  // the next call: a new job
     }
@@ -3571,6 +3599,7 @@ public class McpServer {
   }
 
   private void disconnect() {
+    appliedLiblHooks = null;
     if (jobWatch != null) jobWatch.close();
     jobWatch = null;
     buildJob = null;

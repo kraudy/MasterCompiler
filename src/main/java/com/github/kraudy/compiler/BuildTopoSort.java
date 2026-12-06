@@ -51,7 +51,6 @@ public class BuildTopoSort {
     int[] inDegree = new int[n];
     @SuppressWarnings("unchecked")
     List<Integer>[] dependents = new List[n];
-    for (int i = 0; i < n; i++) dependents[i] = new ArrayList<Integer>();
 
     for (int i = 0; i < n; i++) {
       // children = dependencies that must be built before this target
@@ -59,26 +58,35 @@ public class BuildTopoSort {
         Integer depIdx = indexOf.get(dep);
         if (depIdx == null) continue; // dependency outside the graph
         inDegree[i]++;
-        dependents[depIdx].add(i);
+        List<Integer> list = dependents[depIdx];
+        if (list == null) {
+          list = new ArrayList<Integer>(4);
+          dependents[depIdx] = list;
+        }
+        list.add(i);
       }
     }
 
     // Preserve discovery / YAML insertion order among ready nodes
-    Deque<Integer> queue = new ArrayDeque<Integer>(n);
+    int[] queue = new int[n];
+    int head = 0;
+    int tail = 0;
     for (int i = 0; i < n; i++) {
-      if (inDegree[i] == 0) queue.addLast(i);
+      if (inDegree[i] == 0) queue[tail++] = i;
     }
 
     List<TargetKey> order = new ArrayList<TargetKey>(n);
-    while (!queue.isEmpty()) {
-      int cur = queue.removeFirst();
+    while (head < tail) {
+      int cur = queue[head++];
       order.add(nodes[cur]);
 
       List<Integer> deps = dependents[cur];
-      for (int i = 0, sz = deps.size(); i < sz; i++) {
-        int depIdx = deps.get(i);
-        if (--inDegree[depIdx] == 0) {
-          queue.addLast(depIdx);
+      if (deps != null) {
+        for (int i = 0, sz = deps.size(); i < sz; i++) {
+          int depIdx = deps.get(i);
+          if (--inDegree[depIdx] == 0) {
+            queue[tail++] = depIdx;
+          }
         }
       }
     }

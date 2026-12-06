@@ -26,8 +26,18 @@ import com.github.kraudy.compiler.CompilationPattern.SourceType;
  */
 public final class SourceNaming {
 
-  private static final Pattern OBJECT_NAME = Pattern.compile("[A-Z0-9$#@_]{1,10}");
   private static final Pattern MEMBER_FORM = Pattern.compile("^[^,(/]*[,(]([^,()]+)\\)?$");
+
+  private static boolean isObjectName(String s) {
+    int len = s.length();
+    if (len < 1 || len > 10) return false;
+    for (int i = 0; i < len; i++) {
+      char c = s.charAt(i);
+      boolean ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '$' || c == '#' || c == '@' || c == '_';
+      if (!ok) return false;
+    }
+    return true;
+  }
 
   private static final class TypePair {
     final ObjectType objectType;
@@ -122,25 +132,28 @@ public final class SourceNaming {
     if (slash >= 0) base = base.substring(slash + 1);
     if (base.isEmpty()) return ParseResult.NOT_A_SOURCE;
 
-    String[] parts = base.split("\\.");
-    if (parts.length < 2) return ParseResult.NOT_A_SOURCE;
-
-    /* Copy/include members (Copy_Mbrs/FOO.include.RPGLE), not compile targets */
-    for (int i = 1; i < parts.length - 1; i++) {
-      if ("include".equalsIgnoreCase(parts[i])) return ParseResult.NOT_A_SOURCE;
-    }
-
-    // Last segment = source type, or a TOBi extension that names the object type too (ARTICLE.pf)
-    String extension = parts[parts.length - 1];
-    TypePair tobi = TOBI_EXTENSIONS.get(extension.toUpperCase(Locale.ROOT));
+    // Fast extension check before splitting (zero array allocation for non-source files)
+    int lastDot = base.lastIndexOf('.');
+    if (lastDot <= 0 || lastDot == base.length() - 1) return ParseResult.NOT_A_SOURCE;
+    String extension = base.substring(lastDot + 1);
+    String extUpper = extension.toUpperCase(Locale.ROOT);
+    TypePair tobi = TOBI_EXTENSIONS.get(extUpper);
     SourceType sourceType;
     ObjectType objectType = null;
     if (tobi != null) {
       sourceType = tobi.sourceType;
       objectType = tobi.objectType;
     } else {
-      sourceType = SourceType.tryParse(extension);
+      sourceType = SourceType.tryParse(extUpper);
       if (sourceType == null) return ParseResult.NOT_A_SOURCE;
+    }
+
+    String[] parts = base.split("\\.");
+    if (parts.length < 2) return ParseResult.NOT_A_SOURCE;
+
+    /* Copy/include members (Copy_Mbrs/FOO.include.RPGLE), not compile targets */
+    for (int i = 1; i < parts.length - 1; i++) {
+      if ("include".equalsIgnoreCase(parts[i])) return ParseResult.NOT_A_SOURCE;
     }
 
     /* NAME.srvpgm.rpgle: build it as a module, the scan adds the service program */
@@ -170,7 +183,7 @@ public final class SourceNaming {
     String objectName = parts[0].toUpperCase(Locale.ROOT);
     int dash = objectName.indexOf('-');
     if (dash > 0) objectName = objectName.substring(0, dash);
-    if (!OBJECT_NAME.matcher(objectName).matches()) {
+    if (!isObjectName(objectName)) {
       return new ParseResult(null, parts[0] + " is not an object name (1 to 10 of A-Z 0-9 $ # @ _)");
     }
 

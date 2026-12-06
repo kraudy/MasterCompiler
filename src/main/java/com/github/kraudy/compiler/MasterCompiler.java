@@ -31,7 +31,21 @@ import org.slf4j.LoggerFactory;
  * Master compiler for the IBM I platform.
  */
 public class MasterCompiler{
-  private static final Logger logger = LoggerFactory.getLogger(MasterCompiler.class); // Per-class logger
+  /* Lazy holder so --version and --help skip SLF4J ServiceLoader initialization */
+  private static final class Log {
+    static final Logger INSTANCE = LoggerFactory.getLogger(MasterCompiler.class);
+  }
+  private static Logger logger() { return Log.INSTANCE; }
+
+  static String jarPath() {
+    try {
+      File location = new File(MasterCompiler.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+      if (location.isFile()) return location.getAbsolutePath();
+    } catch (Exception ignored) {
+      /* fall through */
+    }
+    return "MasterCompiler.jar";
+  }
 
   public static final String INVARIANT_CCSID = "37"; // EBCDIC
   public static final String UTF8_CCSID = "1208";
@@ -263,11 +277,11 @@ public class MasterCompiler{
       /* Global before */
       progress.stage("global before hooks");
       if(!globalSpec.before.isEmpty()){
-        if (verbose) logger.info("Executing global before: " + globalSpec.before.size() + " commands found");
-        commandExec.executeCommand(globalSpec.before);
+        if (verbose) logger().info("Executing global before: " + globalSpec.before.size() + " commands found");
+        executeHooks(globalSpec.before);
       }
 
-      if(verbose) logger.info(showLibraryList());
+      if(verbose) logger().info(showLibraryList());
       if (reporting()) {
         try {
           report.currentLibrary = getCurLIb();
@@ -289,29 +303,29 @@ public class MasterCompiler{
       progress.target = null;
       progress.stage("global after hooks");
       if(!globalSpec.success.isEmpty()){
-        if (verbose) logger.info("Executing global success: " + globalSpec.success.size() + " commands found");
-        commandExec.executeCommand(globalSpec.success);
+        if (verbose) logger().info("Executing global success: " + globalSpec.success.size() + " commands found");
+        executeHooks(globalSpec.success);
       }
 
       /* Execute global after */
       if(!globalSpec.after.isEmpty()){
-        if (verbose) logger.info("Executing global after: " + globalSpec.after.size() + " commands found");
-        commandExec.executeCommand(globalSpec.after);
+        if (verbose) logger().info("Executing global after: " + globalSpec.after.size() + " commands found");
+        executeHooks(globalSpec.after);
       }
       
     } catch (CompilerException e){
       compilationError = true;
-      if (verbose) logger.error("Compilation failed");
+      if (verbose) logger().error("Compilation failed");
 
       /* Get full compiler exception context */
-      logger.error(e.getFullContext());
+      logger().error(e.getFullContext());
       if (report.failed == 0 && report.error == null) report.error = CommandFailure.withListing(connection, describe(e), e);
 
       /* Global compiler failure: not after a cancel or an ENDJOB (they are meant to stop everything) */
       try{
         if(!globalSpec.failure.isEmpty() && !progress.cancelRequested && !progress.jobEnded){
-          if (verbose) logger.error("Executing global failure");
-          commandExec.executeCommand(globalSpec.failure);
+          if (verbose) logger().error("Executing global failure");
+          executeHooks(globalSpec.failure);
         }
       } catch (Exception failureErr) {
           throw new CompilerException("Target failure hook also failed", failureErr);
@@ -320,16 +334,16 @@ public class MasterCompiler{
     } catch (Exception e) {
       compilationError = true;
       /* Unhandled Exception. Fail loudly */
-      logger.error("Unhandled Exception. Fail loudly", e);
+      logger().error("Unhandled Exception. Fail loudly", e);
       if (report.failed == 0 && report.error == null) report.error = e.toString();
 
     } finally {
       if (clean) {
-        if (verbose) logger.info("Cleaning built objects");
+        if (verbose) logger().info("Cleaning built objects");
         clenBuiltObjects();
       }
       /* Show chain of commands */
-      if (verbose) logger.info("Chain of commands: {}", commandExec.getExecutionChain());
+      if (verbose) logger().info("Chain of commands: {}", commandExec.getExecutionChain());
 
       if (reporting()) finishReport();
       if (ownWatch) watch.close();
@@ -344,6 +358,7 @@ public class MasterCompiler{
     /* Hooks that run before each target's compile, in order: a protectedLibs refusal names the ones that touch the file */
     priorHooks.clear();
     priorHooks.addAll(globalSpec.before);
+    indexProjectTargets(targets);
     progress.targetsTotal = targets.size();
     int position = 0;
 
@@ -367,13 +382,13 @@ public class MasterCompiler{
             BuildReport.TargetResult skipped = report.add(key.asString(), BuildReport.SKIPPED);
             if (out) report.leaveOut(skipped);
           }
-          if (verbose) logger.info((onlyTargets != null ? "Skipping target not selected: " : "Skipping unchanged target: ") + key.asString() + (diff ? key.getTimestmaps() : ""));
+          if (verbose) logger().info((onlyTargets != null ? "Skipping target not selected: " : "Skipping unchanged target: ") + key.asString() + (diff ? key.getTimestmaps() : ""));
           continue;
         }
       }
 
       if (blocked.contains(key)) {
-        if (verbose) logger.info("Blocked by a failed dependency: " + key.asString());
+        if (verbose) logger().info("Blocked by a failed dependency: " + key.asString());
         if (reporting()) {
           resolveLibrary(key);
           report.add(key.asString(), BuildReport.BLOCKED).error = "Depends on a failed target";
@@ -382,11 +397,12 @@ public class MasterCompiler{
       }
 
       this.builtCount++;
-      if (verbose) logger.info("Building: " + key.asString());
+      if (verbose) logger().info("Building: " + key.asString());
 
-      Timestamp targetStart = reporting() ? commandExec.getCurrentTime() : null;
+      Timestamp targetStart = reporting() && !dryRun ? commandExec.getCurrentTime() : null;
       compileStart = null;
       compileEnd = null;
+      compiled = false;
       String stage = "hook";  // where a failure happens: hook (before / after the compile), compile
       int testsBefore = commandExec.getTestRuns().size();
       String command = null;
@@ -396,7 +412,7 @@ public class MasterCompiler{
 
         /* Resolve curlib */
         if(key.isCurLib()){
-          if (verbose) logger.info("Resolving curlib");
+          if (verbose) logger().info("Resolving curlib");
           key.setLibrary(getCurLIb());
           progress.target = key.asString();
         }
@@ -404,14 +420,12 @@ public class MasterCompiler{
         /* Per target before */
         progress.stage("target before hooks");
         if(!targetSpec.before.isEmpty()){
-          if (verbose) logger.info("Executing target before: " + targetSpec.before.size() + " commands found");
-          commandExec.executeCommand(targetSpec.before);
+          if (verbose) logger().info("Executing target before: " + targetSpec.before.size() + " commands found");
+          executeHooks(targetSpec.before);
         }
         priorHooks.addAll(targetSpec.before);
         stage = "compile";
         progress.stage("compile");
-        /* Hooks so far (this target's before, earlier targets' after) may have created, copied or deleted files */
-        if (!dryRun) fileLibrary.clear();
 
         key.setRecreate(Boolean.TRUE.equals(targetSpec.recreate));
 
@@ -439,7 +453,7 @@ public class MasterCompiler{
 
         /* --no-migrate: a stream file its command does not take is not copied, the command compiles the member */
         if (noMigrate && key.containsStreamFile() && !key.containsKey(ParamCmd.SRCSTMF)) {
-          logger.warn("{}: {} takes no stream file and --no-migrate does not copy {} to a member: it compiles {}({}) as it is",
+          logger().warn("{}: {} takes no stream file and --no-migrate does not copy {} to a member: it compiles {}({}) as it is",
               key.asString(), key.getCompilationCommandName(), key.getStreamFile(), key.containsKey(ParamCmd.SRCFILE) ? key.get(ParamCmd.SRCFILE) : key.getQualifiedSourceFile(),
               key.getSourceName());
         }
@@ -463,21 +477,36 @@ public class MasterCompiler{
         /* Execute compilation command */
         if (reporting()) command = CommandStringParser.toPasteableCommand(key);
         if (reporting() && !dryRun) compileStart = commandExec.getCurrentTime();
-        commandExec.executeCommand(key);
-        if (reporting() && !dryRun) compileEnd = commandExec.getCurrentTime();
+        try {
+          commandExec.executeCommand(key);
+        } finally {
+          if (!dryRun) {
+            if (key.getCompilationCommand() == CompilationPattern.CompCmd.RUNSQLSTM) {
+              invalidateBuildState();
+            } else if (key.isFile() || key.isBndDir()) {
+              fileLibrary.clear();
+            }
+          }
+        }
+        if (!dryRun) {
+          compiled = true;
+          if (reporting() && (!targetSpec.success.isEmpty() || !targetSpec.after.isEmpty())) {
+            compileEnd = commandExec.getCurrentTime();
+          }
+        }
         stage = "hook";
         progress.stage("target after hooks");
 
         /* Per target success */
         if(!targetSpec.success.isEmpty()){
-          if (verbose) logger.info("Executing target success: " + targetSpec.success.size() + " commands found");
-          commandExec.executeCommand(targetSpec.success);
+          if (verbose) logger().info("Executing target success: " + targetSpec.success.size() + " commands found");
+          executeHooks(targetSpec.success);
         } 
 
         /* Per target after */
         if(!targetSpec.after.isEmpty()){
-          if (verbose) logger.info("Executing target after: " + targetSpec.after.size() + " commands found");
-          commandExec.executeCommand(targetSpec.after);
+          if (verbose) logger().info("Executing target after: " + targetSpec.after.size() + " commands found");
+          executeHooks(targetSpec.after);
         } 
 
         priorHooks.addAll(targetSpec.success);
@@ -487,7 +516,7 @@ public class MasterCompiler{
 
       } catch (CompilerException e){
         compilationError = true;
-        if (verbose) logger.error("Target compilation failed: " + key.asString());
+        if (verbose) logger().error("Target compilation failed: " + key.asString());
         if (reporting()) {
           /* Compiled, then a hook failed (tests among them): say which, apart from compile errors */
           String failedAt = String.valueOf(e.getMessage()).startsWith(PROTECTED_REFUSAL) ? "protectedLibs"
@@ -498,7 +527,7 @@ public class MasterCompiler{
           if (progress.cancelRequested) failedAt = "cancelled";
           String error = "hook".equals(failedAt) || "tests".equals(failedAt) || "timeout".equals(failedAt)
               || "cancelled".equals(failedAt) ? CommandFailure.withListing(connection, describe(e), e) : e.getMessage();
-          if ("tests".equals(failedAt)) error = (compileEnd != null ? "Compiled; the" : "The") + " tests failed (see tests). " + error;
+          if ("tests".equals(failedAt)) error = (compiled ? "Compiled; the" : "The") + " tests failed (see tests). " + error;
           reportTarget(key, existed, BuildReport.FAILED, command, error, targetStart);
           BuildReport.TargetResult result = report.targets.get(report.targets.size() - 1);
           result.failedAt = failedAt;
@@ -512,8 +541,8 @@ public class MasterCompiler{
 
         /* Per target failure */
         if(!targetSpec.failure.isEmpty()){
-          if (verbose) logger.error("Executing target failure: " + targetSpec.failure.size() + " commands found");
-          commandExec.executeCommand(targetSpec.failure);
+          if (verbose) logger().error("Executing target failure: " + targetSpec.failure.size() + " commands found");
+          executeHooks(targetSpec.failure);
           if (reporting()) assignTests(key, testsBefore);  // a test run in a failure hook is this target's too
         } 
 
@@ -523,7 +552,7 @@ public class MasterCompiler{
 
       } catch (Exception e){
         compilationError = true;
-        if (verbose) logger.error("Unhandled exception in Target: " + key.asString());
+        if (verbose) logger().error("Unhandled exception in Target: " + key.asString());
         if (reporting()) {
           assignTests(key, testsBefore);
           reportTarget(key, existed, BuildReport.FAILED, command, e.toString(), targetStart);
@@ -567,6 +596,43 @@ public class MasterCompiler{
   /* The current target's compile command ran between these (null: it did not start / did not end) */
   private Timestamp compileStart;
   private Timestamp compileEnd;
+  private boolean compiled;
+  private String cachedCurLib;
+  private final Map<String, TargetKey> projectFiles = new java.util.HashMap<String, TargetKey>();
+  private final Map<String, TargetKey> projectBndDirs = new java.util.HashMap<String, TargetKey>();
+  private Set<String> protectedLibsUpper = Collections.emptySet();
+
+  private void invalidateBuildState() {
+    cachedCurLib = null;
+    fileLibrary.clear();
+  }
+
+  private void executeHooks(List<CommandObject> hooks) throws Exception {
+    try {
+      commandExec.executeCommand(hooks);
+    } finally {
+      invalidateBuildState();
+    }
+  }
+
+  private void indexProjectTargets(LinkedHashMap<TargetKey, BuildSpec.TargetSpec> targets) {
+    projectFiles.clear();
+    projectBndDirs.clear();
+    for (TargetKey target : targets.keySet()) {
+      String upper = target.getObjectName().toUpperCase(java.util.Locale.ROOT);
+      if (target.isFile()) projectFiles.putIfAbsent(upper, target);
+      if (target.isBndDir()) projectBndDirs.putIfAbsent(upper, target);
+    }
+    if (globalSpec.protectedLibs == null || globalSpec.protectedLibs.isEmpty()) {
+      protectedLibsUpper = Collections.emptySet();
+    } else {
+      Set<String> set = new HashSet<String>(globalSpec.protectedLibs.size() * 2);
+      for (String p : globalSpec.protectedLibs) {
+        if (p != null) set.add(p.trim().toUpperCase(java.util.Locale.ROOT));
+      }
+      protectedLibsUpper = set;
+    }
+  }
   /* Hooks run so far, this target's before hooks included */
   private final List<CommandObject> priorHooks = new ArrayList<CommandObject>();
   private final Set<BuildReport.TestRun> testsReported = java.util.Collections.newSetFromMap(
@@ -592,20 +658,21 @@ public class MasterCompiler{
 
   private final Map<TargetKey, List<String>> targetBndDirs = new java.util.HashMap<TargetKey, List<String>>();
   private final Map<TargetKey, String> replacedMembers = new java.util.HashMap<TargetKey, String>();  // someone else's source member, copied over
-  private static final java.util.regex.Pattern BNDDIR_KEYWORD =
-      java.util.regex.Pattern.compile("\\bBNDDIR\\s*\\(([^)]*)\\)", java.util.regex.Pattern.CASE_INSENSITIVE);
-  private static final java.util.regex.Pattern SINGLE_QUOTED =
-      java.util.regex.Pattern.compile("'([^']+)'");
-
-  private static final Set<String> WRITE_CHECKED = new HashSet<String>(
-      Arrays.asList("RPGLE", "SQLRPGLE", "RPG", "SQLRPG", "CBLLE", "SQLCBLLE"));
+  private static final class WritePatterns {
+    static final java.util.regex.Pattern BNDDIR_KEYWORD =
+        java.util.regex.Pattern.compile("\\bBNDDIR\\s*\\(([^)]*)\\)", java.util.regex.Pattern.CASE_INSENSITIVE);
+    static final java.util.regex.Pattern SINGLE_QUOTED =
+        java.util.regex.Pattern.compile("'([^']+)'");
+    static final Set<String> WRITE_CHECKED = new HashSet<String>(
+        Arrays.asList("RPGLE", "SQLRPGLE", "RPG", "SQLRPG", "CBLLE", "SQLCBLLE"));
+  }
 
   /* RPG / COBOL sources: report the files they can change; fail when one resolves into a protectedLibs library */
   private void checkWrites(TargetKey key) throws Exception {
     if (!key.containsStreamFile()) return;
     String stmf = key.getStreamFile();
-    String ext = stmf.substring(stmf.lastIndexOf('.') + 1).toUpperCase();
-    if (!WRITE_CHECKED.contains(ext)) return;
+    String ext = stmf.substring(stmf.lastIndexOf('.') + 1).toUpperCase(java.util.Locale.ROOT);
+    if (!WritePatterns.WRITE_CHECKED.contains(ext)) return;
     java.io.File source = new java.io.File(stmf);
     if (!source.isAbsolute()) {
       java.io.File local = new java.io.File(globalSpec.getBaseDirectory() != null ? globalSpec.getBaseDirectory() : ".", stmf);
@@ -618,20 +685,20 @@ public class MasterCompiler{
     List<String> forbidden = new ArrayList<String>();
     for (Map.Entry<String, java.util.TreeSet<String>> file : FileWrites.parse(sourceLines).entrySet()) {
       String name = file.getKey();
-      String library = name.contains("/") ? name.substring(0, name.indexOf('/')) : libraryOf(name);
-      String object = name.contains("/") ? name.substring(name.indexOf('/') + 1) : name;
+      int slash = name.indexOf('/');
+      String library = slash >= 0 ? name.substring(0, slash) : libraryOf(name);
+      String object = slash >= 0 ? name.substring(slash + 1) : name;
       String line = object + " " + String.join("/", file.getValue()) + " -> " + (library != null ? library : "(not found on the library list)");
-      final String lib = library;
-      if (lib != null && globalSpec.protectedLibs.stream().anyMatch(p -> p.trim().equalsIgnoreCase(lib))) {
+      if (library != null && protectedLibsUpper.contains(library.trim().toUpperCase(java.util.Locale.ROOT))) {
         /* A hook that copies the file into the development library runs before the compile: a plan, which runs no
            hook, cannot tell where it will resolve; the build checks again once the hooks ran */
-        List<String> naming = hooksNaming(name.contains("/") ? null : object);
+        List<String> naming = hooksNaming(slash >= 0 ? null : object);
         if (dryRun && !naming.isEmpty()) {
           line += " now; a hook before it names the file (" + String.join("; ", naming) + "): checked again after the "
               + "hooks when the build runs";
         } else {
           forbidden.add(naming.isEmpty() ? line : line + " even after the hook that names it ran (" + String.join("; ", naming)
-              + "): the copy must be in a library before " + lib + " in the library list");
+              + "): the copy must be in a library before " + library + " in the library list");
         }
       }
       writes.add(line);
@@ -640,10 +707,19 @@ public class MasterCompiler{
 
     /* Binding directories it binds with (ctl-opt / H-spec bnddir, the BNDDIR param) and where each resolves */
     java.util.LinkedHashSet<String> dirs = new java.util.LinkedHashSet<String>();
-    java.util.regex.Matcher block = BNDDIR_KEYWORD.matcher(String.join("\n", sourceLines));
-    while (block.find()) {
-      java.util.regex.Matcher name = SINGLE_QUOTED.matcher(block.group(1));
-      while (name.find()) dirs.add(name.group(1).trim().toUpperCase());
+    boolean hasBndDirKeyword = false;
+    for (String srcLine : sourceLines) {
+      if (Utilities.containsIgnoreCase(srcLine, "bnddir")) {
+        hasBndDirKeyword = true;
+        break;
+      }
+    }
+    if (hasBndDirKeyword) {
+      java.util.regex.Matcher block = WritePatterns.BNDDIR_KEYWORD.matcher(String.join("\n", sourceLines));
+      while (block.find()) {
+        java.util.regex.Matcher name = WritePatterns.SINGLE_QUOTED.matcher(block.group(1));
+        while (name.find()) dirs.add(name.group(1).trim().toUpperCase(java.util.Locale.ROOT));
+      }
     }
     String param = globalSpec.targets.get(key) != null ? globalSpec.targets.get(key).params.get(ParamCmd.BNDDIR) : null;
     if (param == null) param = globalSpec.defaults.get(ParamCmd.BNDDIR);
@@ -685,14 +761,12 @@ public class MasterCompiler{
     String cacheKey = type.equals("*FILE") ? file : file + " " + type;
     if (fileLibrary.containsKey(cacheKey)) return fileLibrary.get(cacheKey);
     String library = null;
-    for (TargetKey target : globalSpec.targets.keySet()) {
-      boolean sameType = type.equals("*FILE") ? target.isFile() : target.isBndDir();
-      if (target.getObjectName().equalsIgnoreCase(file) && sameType) {
-        try {
-          library = target.isCurLib() ? getCurLIb() : target.getLibrary();
-        } catch (Exception ignored) { /* falls back to the library list */ }
-        break;
-      }
+    TargetKey projectTarget = (type.equals("*FILE") ? projectFiles : projectBndDirs)
+        .get(file.toUpperCase(java.util.Locale.ROOT));
+    if (projectTarget != null) {
+      try {
+        library = projectTarget.isCurLib() ? getCurLIb() : projectTarget.getLibrary();
+      } catch (Exception ignored) { /* falls back to the library list */ }
     }
     if (library == null) {
       try (java.sql.PreparedStatement stmt = connection.prepareStatement(
@@ -709,7 +783,7 @@ public class MasterCompiler{
           }
         }
       } catch (SQLException e) {
-        logger.info("Could not resolve file {}: {}", file, e.getMessage());
+        logger().info("Could not resolve file {}: {}", file, e.getMessage());
       }
     }
     fileLibrary.put(cacheKey, library);
@@ -766,7 +840,7 @@ public class MasterCompiler{
     result.writes = targetWrites.get(key);
     result.bindingDirectories = targetBndDirs.get(key);
     result.existed = existed;
-    result.compiled = !dryRun && compileEnd != null;  // also when a hook after it failed
+    result.compiled = !dryRun && compiled;  // also when a hook after it failed
     if (existed && key.isRecreate() && key.getObjectTypeEnum() == CompilationPattern.ObjectType.BNDDIR) {
       result.warning = (dryRun ? "Would delete" : "Deleted") + " the existing *BNDDIR and create it again (recreate: true): "
           + "only the spec's entries remain";
@@ -803,7 +877,7 @@ public class MasterCompiler{
         result.splitMessages();
       }
     } catch (Exception e) {
-      logger.info("Could not collect report details for {}: {}", key.asString(), e.getMessage());
+      logger().info("Could not collect report details for {}: {}", key.asString(), e.getMessage());
     }
   }
 
@@ -871,14 +945,18 @@ public class MasterCompiler{
 
   /* "A *LIBL/B LIB/C (*LIBL/D *SRVPGM)" -> project names get their library, others are left as they are */
   static String qualifyNames(String value, Map<String, String> libs) {
-    StringBuilder out = new StringBuilder();
-    for (String token : value.trim().split("\\s+")) {
+    if (libs.isEmpty()) return value;
+    StringBuilder out = new StringBuilder(value.length() + 16);
+    for (String token : Utilities.WHITESPACE.split(value.trim())) {
       /* a binding entry's name: (NAME *SRVPGM ...) -> NAME, its parentheses put back around it */
       String open = token.startsWith("(") ? "(" : "";
       String close = token.endsWith(")") ? ")" : "";
       String core = token.substring(open.length(), Math.max(open.length(), token.length() - close.length()));
-      String name = core.startsWith(ValCmd.LIBL.toString() + "/") ? core.substring(core.indexOf('/') + 1) : core;
-      if (!name.contains("/") && libs.containsKey(name.toUpperCase())) token = open + libs.get(name.toUpperCase()) + "/" + name + close;
+      String name = core.startsWith("*LIBL/") ? core.substring(6) : core;
+      if (name.indexOf('/') < 0) {
+        String lib = libs.get(name.toUpperCase(java.util.Locale.ROOT));
+        if (lib != null) token = open + lib + "/" + name + close;
+      }
       if (out.length() > 0) out.append(' ');
       out.append(token);
     }
@@ -983,7 +1061,7 @@ public class MasterCompiler{
     if (!dryRun && connection != null) {
       List<BuildReport.SignatureChange> changes = SignatureCheck.check(connection, report.targets);
       for (BuildReport.SignatureChange change : changes) {
-        logger.warn("{}: {} {}", change.serviceProgram, change.note, change.rebind.isEmpty() ? "" : String.join("; ", change.rebind));
+        logger().warn("{}: {} {}", change.serviceProgram, change.note, change.rebind.isEmpty() ? "" : String.join("; ", change.rebind));
       }
       if (!changes.isEmpty()) report.signatureChanges = changes;
     }
@@ -1017,9 +1095,9 @@ public class MasterCompiler{
     if (jsonReport == null) return;
     try {
       report.writeToFile(jsonReport);
-      logger.info("Build report: {}", jsonReport);
+      logger().info("Build report: {}", jsonReport);
     } catch (Exception e) {
-      logger.error("Could not write build report " + jsonReport, e);
+      logger().error("Could not write build report " + jsonReport, e);
     }
   }
 
@@ -1066,27 +1144,32 @@ public class MasterCompiler{
       missing = DiffPlanner.undeployed(globalSpec, rebuildSet, seeds,
           key -> odes.inLibrary(key, key.isCurLib() ? curlib : key.getLibrary()));
     } catch (SQLException e) {
-      logger.warn("deployedOnly: the library could not be checked ({}): building every dependent", e.getMessage());
+      logger().warn("deployedOnly: the library could not be checked ({}): building every dependent", e.getMessage());
       if (reporting()) report.deployedOnly = BuildReport.DEPLOYED_ONLY_IGNORED;
       return;
     }
     rebuildSet.removeAll(missing);
     leftOut = missing;
-    if (verbose) logger.info("deployedOnly: {} dependent(s) not in the library left out", missing.size());
+    if (verbose) logger().info("deployedOnly: {} dependent(s) not in the library left out", missing.size());
   }
 
   private void collectDiffRebuildSet() throws SQLException {
     seeds = new HashSet<TargetKey>();
-    for (TargetKey key : globalSpec.targets.keySet()) {
-      sourceDes.getObjectTimestamps(key);
-      if (key.needsRebuild()) {
-        seeds.add(key);
-        if (verbose) logger.info("Diff seed: " + key.asString() + key.getTimestmaps());
+    sourceDes.beginEditCache();
+    try {
+      for (TargetKey key : globalSpec.targets.keySet()) {
+        sourceDes.getObjectTimestamps(key);
+        if (key.needsRebuild()) {
+          seeds.add(key);
+          if (verbose) logger().info("Diff seed: " + key.asString() + key.getTimestmaps());
+        }
       }
+    } finally {
+      sourceDes.endEditCache();
     }
     rebuildSet = DiffPlanner.expand(globalSpec, seeds);
     if (verbose) {
-      logger.info("Diff rebuild set: " + rebuildSet.size() + " of " + globalSpec.targets.size());
+      logger().info("Diff rebuild set: " + rebuildSet.size() + " of " + globalSpec.targets.size());
     }
   }
 
@@ -1102,18 +1185,19 @@ public class MasterCompiler{
       String name = new java.io.File(file).getName();
       specChanged |= SPEC_FILES.contains(name) || name.endsWith(".yaml") || name.endsWith(".yml");
     }
+    Map<String, String> canonicalCache = new java.util.HashMap<String, String>();
     for (TargetKey key : globalSpec.targets.keySet()) {
       if (specChanged && !key.containsStreamFile()) {
         seeds.add(key);
         continue;
       }
-      if (sourceChanged(key, changed)) {
+      if (sourceChanged(key, changed, canonicalCache)) {
         seeds.add(key);
-        if (verbose) logger.info("Since seed: " + key.asString());
+        if (verbose) logger().info("Since seed: " + key.asString());
       }
     }
     rebuildSet = DiffPlanner.expand(globalSpec, seeds);
-    logger.info("{}: {} changed files, rebuilding {} of {} targets",
+    logger().info("{}: {} changed files, rebuilding {} of {} targets",
         since != null ? "Since " + since : "Changed files", changed.size(), rebuildSet.size(), globalSpec.targets.size());
   }
 
@@ -1133,15 +1217,24 @@ public class MasterCompiler{
     return parts.isEmpty() ? "scanned sources, no spec file" : String.join(", ", parts);
   }
 
-  private boolean sourceChanged(TargetKey key, Set<String> changed) {
+  private boolean sourceChanged(TargetKey key, Set<String> changed, Map<String, String> canonicalCache) {
     if (key.containsStreamFile()) {
       String source = SourceDescriptor.resolveFullPath(globalSpec.getBaseDirectory(), key.getStreamFile());
-      if (changed.contains(GitChanges.canonical(source))) return true;
+      if (changed.contains(cachedCanonical(source, canonicalCache))) return true;
     }
     for (String include : key.getIncludeFiles()) {
-      if (changed.contains(GitChanges.canonical(include))) return true;
+      if (changed.contains(cachedCanonical(include, canonicalCache))) return true;
     }
     return false;
+  }
+
+  private static String cachedCanonical(String path, Map<String, String> cache) {
+    String c = cache.get(path);
+    if (c == null) {
+      c = GitChanges.canonical(path);
+      cache.put(path, c);
+    }
+    return c;
   }
 
   private String showLibraryList() throws SQLException{
@@ -1159,14 +1252,13 @@ public class MasterCompiler{
       return sb.toString();
 
     } catch (SQLException e){
-      logger.error("Error retrieving library list");
+      logger().error("Error retrieving library list");
       throw e;
     }
   }
 
   private String getCurLIb() throws SQLException{
-    String curlib = "";
-
+    if (cachedCurLib != null) return cachedCurLib;
     try(Statement stmt = connection.createStatement();
         ResultSet rsCurLib = stmt.executeQuery(
           "SELECT TRIM(SCHEMA_NAME) As SCHEMA_NAME FROM QSYS2.LIBRARY_LIST_INFO WHERE TYPE = 'CURRENT'" 
@@ -1174,8 +1266,8 @@ public class MasterCompiler{
       if (!rsCurLib.next()) {
         throw new CompilerException("Error retrieving current library");
       }
-      curlib = rsCurLib.getString("SCHEMA_NAME");
-      return curlib;
+      cachedCurLib = rsCurLib.getString("SCHEMA_NAME");
+      return cachedCurLib;
 
 
     } catch (SQLException e){
@@ -1207,7 +1299,7 @@ public class MasterCompiler{
     }
     if (alwaysWriteOutput || parser.getOutputFile() != null) {
       SpecWriter.writeToFile(spec, parser.getOutputFile(), scanRootComment);
-      logger.info("Generated YAML: {}", parser.getOutputFile());
+      logger().info("Generated YAML: {}", parser.getOutputFile());
     }
     return spec;
   }
@@ -1357,13 +1449,17 @@ public class MasterCompiler{
     int exitCode = 0;
     boolean debug = false;
     boolean verbose = false;
-    HostConnections connections = new HostConnections(HostConnections.Mode.SHARED);  // what this run opened: --verbose prints it at the end
+    HostConnections connections = null;  // created only on paths that open host-server connections
     try {
       /* Invalid arguments: one line saying what is wrong, then the usage (no stack trace) */
       if (ArgParser.wantsHelp(args)) {
         System.out.println(ArgParser.getUsage());
         System.out.println();
         System.out.println(NextSteps.text(null));
+        return 0;
+      }
+      if (args.length == 1 && "--version".equals(args[0])) {
+        System.out.println("MasterCompiler " + version());
         return 0;
       }
       ArgParser parser;
@@ -1405,14 +1501,14 @@ public class MasterCompiler{
         for (java.io.File dir : dirs) {
           try {
             int installed = VscodeSetup.installSkills(dir);
-            logger.info("Installed {} MasterCompiler skills in {}.", installed, dir);
+            logger().info("Installed {} MasterCompiler skills in {}.", installed, dir);
           } catch (VscodeSetup.SkillsFolderException e) {
             System.err.println("Error: " + e.getMessage());  // the other folders are still installed
             exitCode = 1;
           }
         }
         if (exitCode == 0) {
-          logger.info("In any repository, ask your agent: \"set up MasterCompiler for this repository\" "
+          logger().info("In any repository, ask your agent: \"set up MasterCompiler for this repository\" "
               + "(Copilot: Agent mode; terminal agents: see docs/Agents.md).");
         }
         System.out.println();
@@ -1481,6 +1577,7 @@ public class MasterCompiler{
           return exitCode;
         }
         quietLogs(parser.isVerbose());
+        connections = new HostConnections(HostConnections.Mode.SHARED);
         system = counted(signOn(parser), connections);
         return parser.getSql() != null ? SqlQuery.run(system, parser, code4i(parser), connections) : DataFetch.run(system, parser);
       }
@@ -1492,6 +1589,7 @@ public class MasterCompiler{
           return exitCode;
         }
         quietLogs(parser.isVerbose());
+        connections = new HostConnections(HostConnections.Mode.SHARED);
         system = counted(signOn(parser), connections);
         connection = buildConnection(system, connections);
         return CallRunner.run(system, connection, parser, code4i(parser));
@@ -1499,6 +1597,7 @@ public class MasterCompiler{
 
       /* Import: source members -> MC repository (stream files, report, scanned build.yaml) */
       if (parser.getImportSelection() != null) {
+        connections = new HostConnections(HostConnections.Mode.SHARED);
         system = counted(signOn(parser), connections);
         connection = buildConnection(system, connections);
         String outDir = parser.getOutputFile();
@@ -1508,7 +1607,7 @@ public class MasterCompiler{
         BuildSpec spec = new SpecGenerator(system, connection, parser.isDebug(), parser.isVerbose())
             .generate(outDir, parser.getLibrary(), null);
         SpecWriter.writeToFile(spec, outDir + "/build.yaml", outDir);
-        logger.info("Generated YAML: {}/build.yaml", outDir);
+        logger().info("Generated YAML: {}/build.yaml", outDir);
         return imported.errors > 0 ? 1 : exitCode;
       }
 
@@ -1517,7 +1616,7 @@ public class MasterCompiler{
       if (parser.isMcp()) {
         String refused = RpcChannel.preflight(parser, ProtectedLibs.file(parser));
         if (refused != null) {
-          logger.error(refused);
+          logger().error(refused);
           return 1;
         }
         if (parser.isSsh()) return new SshMcpProxy(parser).serve();  // MC runs on the IBM i, reached over SSH
@@ -1526,21 +1625,24 @@ public class MasterCompiler{
 
       /* Generate-only can run without IBMi when scanning a local tree or rewriting a spec */
       if (parser.isGenerateOnly()) {
-        system = null;
-        try {
-          system = counted(signOn(parser), connections);
-        } catch (Exception ignore) {
-          /* local-only generation */
-          if (parser.isVerbose()) {
-            logger.info("No IBMi connection; generating from local filesystem only");
-          }
-        }
-        if (system != null) {
+        if (!parser.hasTobi()) {
+          connections = new HostConnections(HostConnections.Mode.SHARED);
+          system = null;
           try {
-            connection = buildConnection(system, connections);
+            system = counted(signOn(parser), connections);
           } catch (Exception ignore) {
+            /* local-only generation */
             if (parser.isVerbose()) {
-              logger.info("No JDBC connection; generating without object inspection");
+              logger().info("No IBMi connection; generating from local filesystem only");
+            }
+          }
+          if (system != null) {
+            try {
+              connection = buildConnection(system, connections);
+            } catch (Exception ignore) {
+              if (parser.isVerbose()) {
+                logger().info("No JDBC connection; generating without object inspection");
+              }
             }
           }
         }
@@ -1549,6 +1651,7 @@ public class MasterCompiler{
         return exitCode;
       }
 
+      connections = new HostConnections(HostConnections.Mode.SHARED);
       system = counted(signOn(parser), connections);
       connection = buildConnection(system, connections);
 
@@ -1586,17 +1689,17 @@ public class MasterCompiler{
 
     } catch (IllegalArgumentException e) {
       /* configuration problems found while running (connection, settings, ...): the message says it all */
-      logger.error(e.getMessage());
+      logger().error(e.getMessage());
       exitCode = 1;
       
     } catch (CompilerException e){
-      logger.error(e.getFullContext());
+      logger().error(e.getFullContext());
       exitCode = 1;
 
     } catch (Exception e) {
       /* the stack trace only with -x */
-      if (debug) logger.error("Unhandled exception", e);
-      else logger.error("Unhandled exception: {}{} (run again with -x for the stack trace)", e.getClass().getSimpleName(),
+      if (debug) logger().error("Unhandled exception", e);
+      else logger().error("Unhandled exception: {}{} (run again with -x for the stack trace)", e.getClass().getSimpleName(),
           e.getMessage() != null ? ": " + e.getMessage().split("\\R", 2)[0] : "");
       exitCode = 1;
     } finally {
@@ -1609,9 +1712,9 @@ public class MasterCompiler{
         }
 
       } catch (SQLException e) {
-        logger.error("Error cleaning up", e);
+        logger().error("Error cleaning up", e);
       }
-      if (verbose) logger.info(connections.summary());
+      if (verbose) logger().info(connections != null ? connections.summary() : "IBM i connections opened: 0");
     }
     return exitCode;
   }
