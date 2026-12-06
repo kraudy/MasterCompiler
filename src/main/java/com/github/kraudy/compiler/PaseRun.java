@@ -367,9 +367,7 @@ final class PaseRun {
     for (int attempt = 0; attempt < 3; attempt++) {
       byte[] bytes = new byte[16];
       rng.nextBytes(bytes);
-      StringBuilder hex = new StringBuilder("run-");
-      for (byte b : bytes) hex.append(String.format("%02x", b));
-      String runDir = realBase + "/" + hex;
+      String runDir = realBase + "/run-" + Utilities.hexLower(bytes);
       String cmd = "umask 077 && mkdir -- " + SshTarget.quote(runDir)
           + " && mkdir -- " + SshTarget.quote(runDir + "/work") + " " + SshTarget.quote(runDir + "/tmp")
           + " " + SshTarget.quote(runDir + "/ctl")

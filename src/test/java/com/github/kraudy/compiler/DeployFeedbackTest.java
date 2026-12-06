@@ -12,15 +12,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.zip.GZIPOutputStream;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -34,7 +28,7 @@ import com.github.kraudy.compiler.CompilationPattern.SysCmd;
 /* PASE deploy feedback: CL literals, dependency cycles, CRTCMD PGM library, global hooks, ignored messages,
    RUNSQLSTM listings, upload_file extract. No IBM i. */
 class DeployFeedbackTest {
-  private static final ObjectMapper mapper = new ObjectMapper();
+  private static final ObjectMapper mapper = Mappers.json();
 
   @TempDir
   Path dir;
@@ -146,81 +140,6 @@ class DeployFeedbackTest {
     assertNull(CommandFailure.listingName("CHKOBJ OBJ(QSYS/QCMD) OBJTYPE(*PGM)"));
   }
 
-  /* An IFS in memory: what upload_file writes and tags */
-  static final class FakeIfs implements FileUpload.Ifs {
-    final Map<String, Long> files = new LinkedHashMap<String, Long>();
-    final Set<String> folders = new HashSet<String>();
-    final List<String> utf8 = new ArrayList<String>();
-    final Map<String, String> links = new HashMap<String, String>();
-
-    @Override public long[] stat(String path) {
-      Long size = files.get(path);
-      return size == null ? null : new long[] { size, 0 };
-    }
-    @Override public boolean isFolder(String path) {
-      return folders.contains(path);
-    }
-    @Override public void put(File local, String path) {
-      files.put(path, local.length());
-    }
-    @Override public void mkdirs(String path) {
-      for (String p = path; p.length() > 1; p = p.substring(0, p.lastIndexOf('/'))) folders.add(p);
-    }
-    @Override public void utf8(String path) {
-      utf8.add(path);
-    }
-    @Override public String realPath(String path) {
-      for (Map.Entry<String, String> link : links.entrySet()) {
-        if (path.equals(link.getKey()) || path.startsWith(link.getKey() + "/")) return link.getValue() + path.substring(link.getKey().length());
-      }
-      return files.containsKey(path) || folders.contains(path) ? path : null;
-    }
-  }
-
-  private File zip(String name, String... entries) throws Exception {
-    File file = dir.resolve(name).toFile();
-    try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(file))) {
-      for (String entry : entries) {
-        zip.putNextEntry(new ZipEntry(entry));
-        if (!entry.endsWith("/")) zip.write(("-- " + entry + "\n").getBytes(StandardCharsets.UTF_8));
-        zip.closeEntry();
-      }
-    }
-    return file;
-  }
-
-  /* A ustar header (the reader does not check the checksum) */
-  private static byte[] header(String name, long size, char type) {
-    byte[] h = new byte[512];
-    byte[] n = name.getBytes(StandardCharsets.UTF_8);
-    System.arraycopy(n, 0, h, 0, n.length);
-    byte[] s = String.format("%011o", size).getBytes(StandardCharsets.US_ASCII);
-    System.arraycopy(s, 0, h, 124, s.length);
-    h[156] = (byte) type;
-    System.arraycopy("ustar".getBytes(StandardCharsets.US_ASCII), 0, h, 257, 5);
-    return h;
-  }
-
-  private File tgz(String name, Object... entries) throws Exception {
-    ByteArrayOutputStream tar = new ByteArrayOutputStream();
-    for (int i = 0; i < entries.length; i += 2) {
-      String entry = (String) entries[i];
-      byte[] data = ((String) entries[i + 1]).getBytes(StandardCharsets.UTF_8);
-      char type = entry.endsWith("/") ? '5' : entry.startsWith("link:") ? '2' : '0';
-      tar.write(header(entry.replace("link:", ""), type == '0' ? data.length : 0, type));
-      if (type == '0') {
-        tar.write(data);
-        tar.write(new byte[(512 - data.length % 512) % 512]);
-      }
-    }
-    tar.write(new byte[1024]);
-    File file = dir.resolve(name).toFile();
-    try (GZIPOutputStream out = new GZIPOutputStream(new FileOutputStream(file))) {
-      out.write(tar.toByteArray());
-    }
-    return file;
-  }
-
   private ObjectNode args(String file, boolean confirm) {
     return mapper.createObjectNode().put("file", file).put("to", "/home/u/app").put("extract", true).put("confirm", confirm);
   }
@@ -228,9 +147,9 @@ class DeployFeedbackTest {
   @Test
   void anArchiveIsUnpackedFileByFile() throws Exception {
     write("build.yaml", "uploadFolders: [/home/u/app]\ntargets: {}\n");
-    zip("bundle.zip", "sql/", "sql/tables.sql", "sql/views/v1.sql", "run.sh", "lib/app.jar");
-    FakeIfs ifs = new FakeIfs();
-    ifs.files.put("/home/u/app/run.sh", 3L);
+    TestFakes.zip(dir, "bundle.zip", "sql/", "sql/tables.sql", "sql/views/v1.sql", "run.sh", "lib/app.jar");
+    TestFakes.BytesIfs ifs = new TestFakes.BytesIfs();
+    ifs.files.put("/home/u/app/run.sh", new byte[3]);
     ObjectNode preview = FileUpload.handle(args("bundle.zip", false), dir.toFile(), ifs);
     assertEquals(4, preview.path("files").asInt());
     assertEquals(3, preview.path("folders").asInt(), "sql, sql/views, lib");
@@ -243,40 +162,40 @@ class DeployFeedbackTest {
     assertTrue(ifs.utf8.contains("/home/u/app/sql/tables.sql") && ifs.utf8.contains("/home/u/app/run.sh"));
     assertFalse(ifs.utf8.contains("/home/u/app/lib/app.jar"), "a jar's bytes are not text");
 
-    tgz("deploy.tar.gz", "./ddl/", "", "./ddl/a.sql", "create table a (x int);", "./b.sql", "select 1;");
-    FakeIfs other = new FakeIfs();
+    TestFakes.tgz(dir, "deploy.tar.gz", "./ddl/", "", "./ddl/a.sql", "create table a (x int);", "./b.sql", "select 1;");
+    TestFakes.BytesIfs other = new TestFakes.BytesIfs();
     ObjectNode tar = FileUpload.handle(args("deploy.tar.gz", true), dir.toFile(), other);
     assertEquals(2, tar.path("files").asInt(), tar.toString());
-    assertEquals(Long.valueOf(23), other.files.get("/home/u/app/ddl/a.sql"));
+    assertEquals(23, other.files.get("/home/u/app/ddl/a.sql").length);
   }
 
   @Test
   void anArchiveThatWouldLeaveTheFolderIsRefusedWhole() throws Exception {
     write("build.yaml", "uploadFolders: [/home/u/app]\ntargets: {}\n");
-    FakeIfs ifs = new FakeIfs();
-    zip("up.zip", "ok.sql", "../etc/x");
+    TestFakes.BytesIfs ifs = new TestFakes.BytesIfs();
+    TestFakes.zip(dir, "up.zip", "ok.sql", "../etc/x");
     assertThrows(IllegalArgumentException.class, () -> FileUpload.handle(args("up.zip", true), dir.toFile(), ifs));
-    zip("abs.zip", "/etc/x");
+    TestFakes.zip(dir, "abs.zip", "/etc/x");
     assertThrows(IllegalArgumentException.class, () -> FileUpload.handle(args("abs.zip", true), dir.toFile(), ifs));
-    zip("part.zip", "a.sql.part", "a.sql");
+    TestFakes.zip(dir, "part.zip", "a.sql.part", "a.sql");
     assertThrows(IllegalArgumentException.class, () -> FileUpload.handle(args("part.zip", true), dir.toFile(), ifs));
-    tgz("link.tgz", "a.sql", "x", "link:evil", "");
+    TestFakes.tgz(dir, "link.tgz", "a.sql", "x", "link:evil", "");
     assertThrows(IllegalArgumentException.class, () -> FileUpload.handle(args("link.tgz", true), dir.toFile(), ifs));
     /* a folder there that is a link out of uploadFolders */
     ifs.links.put("/home/u/app/sql", "/QSYS.LIB/PROD.LIB");
-    zip("in.zip", "sql/tables.sql");
+    TestFakes.zip(dir, "in.zip", "sql/tables.sql");
     assertThrows(IllegalArgumentException.class, () -> FileUpload.handle(args("in.zip", true), dir.toFile(), ifs));
     assertTrue(ifs.files.isEmpty(), "nothing written for a refused archive: " + ifs.files);
     /* /home does not tell A.sql from a.sql; a temporary name in any case is MC's own */
-    zip("case.zip", "A.sql", "a.sql");
+    TestFakes.zip(dir, "case.zip", "A.sql", "a.sql");
     assertThrows(IllegalArgumentException.class, () -> FileUpload.handle(args("case.zip", true), dir.toFile(), ifs));
-    zip("upper.zip", "a.sql.PART");
+    TestFakes.zip(dir, "upper.zip", "a.sql.PART");
     assertThrows(IllegalArgumentException.class, () -> FileUpload.handle(args("upper.zip", true), dir.toFile(), ifs));
-    zip("partdir.zip", "a", "a.part/x.sql");
+    TestFakes.zip(dir, "partdir.zip", "a", "a.part/x.sql");
     assertThrows(IllegalArgumentException.class, () -> FileUpload.handle(args("partdir.zip", true), dir.toFile(), ifs));
     /* headers without files cost too: a small archive of many pax globals is not read to its end */
     ByteArrayOutputStream globals = new ByteArrayOutputStream();
-    for (int i = 0; i < 20000; i++) globals.write(header("pax", 0, 'g'));
+    for (int i = 0; i < 20000; i++) globals.write(TestFakes.tarHeader("pax", 0, 'g'));
     globals.write(new byte[1024]);
     File globalsFile = dir.resolve("globals.tgz").toFile();
     try (GZIPOutputStream out = new GZIPOutputStream(new FileOutputStream(globalsFile))) {
@@ -285,20 +204,20 @@ class DeployFeedbackTest {
     assertThrows(IllegalArgumentException.class, () -> FileUpload.handle(args("globals.tgz", false), dir.toFile(), ifs));
     StringBuilder deep = new StringBuilder();
     for (int i = 0; i < 40; i++) deep.append("d").append(i).append('/');
-    zip("deep.zip", deep + "x.sql");
+    TestFakes.zip(dir, "deep.zip", deep + "x.sql");
     assertThrows(IllegalArgumentException.class, () -> FileUpload.handle(args("deep.zip", false), dir.toFile(), ifs));
-    zip("clash.zip", "Sql", "sql/x.sql");
+    TestFakes.zip(dir, "clash.zip", "Sql", "sql/x.sql");
     assertThrows(IllegalArgumentException.class, () -> FileUpload.handle(args("clash.zip", true), dir.toFile(), ifs));
     /* a file of the archive where a folder is there, past the first files too */
     String[] many = new String[300];
     for (int i = 0; i < many.length; i++) many[i] = "f" + i + ".sql";
-    zip("many.zip", many);
-    FakeIfs withFolder = new FakeIfs();
+    TestFakes.zip(dir, "many.zip", many);
+    TestFakes.BytesIfs withFolder = new TestFakes.BytesIfs();
     withFolder.folders.add("/home/u/app/f250.sql");
     assertThrows(IllegalArgumentException.class, () -> FileUpload.handle(args("many.zip", true), dir.toFile(), withFolder));
     assertTrue(withFolder.files.isEmpty());
     assertTrue(ifs.files.isEmpty(), "nothing written for a refused archive: " + ifs.files);
-    zip("plain.zip", "a.sql");
+    TestFakes.zip(dir, "plain.zip", "a.sql");
     ObjectNode named = args("plain.zip", false).put("name", "x.sql");
     assertThrows(IllegalArgumentException.class, () -> FileUpload.handle(named, dir.toFile(), ifs));
   }

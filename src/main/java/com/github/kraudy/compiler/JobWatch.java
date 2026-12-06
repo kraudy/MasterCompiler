@@ -26,7 +26,7 @@ import com.ibm.as400.access.AS400JDBCDataSource;
  */
 final class JobWatch implements AutoCloseable {
   private static final Logger logger = LoggerFactory.getLogger(JobWatch.class);
-  private static final ObjectMapper mapper = new ObjectMapper();
+  private static final ObjectMapper mapper = Mappers.json();
 
   static final int STACK_ENTRIES = 25;
   static final int JOBLOG_LINES = 15;

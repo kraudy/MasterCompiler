@@ -22,9 +22,7 @@ import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.ibm.as400.access.AS400;
 import com.ibm.as400.access.IFSFile;
 import com.ibm.as400.access.IFSFileOutputStream;
@@ -580,9 +578,7 @@ public class LibraryImporter {
   }
 
   private void writeReport(ImportReport report, String path) throws Exception {
-    byte[] json = new ObjectMapper()
-        .enable(SerializationFeature.INDENT_OUTPUT)
-        .setSerializationInclusion(JsonInclude.Include.NON_NULL)
+    byte[] json = Mappers.prettyNonNullJson()
         .writeValueAsBytes(report);
     write(path, Arrays.asList(new String(json, StandardCharsets.UTF_8)));
   }

@@ -2,18 +2,20 @@ package com.github.kraudy.compiler;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
-import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
+import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,6 +29,11 @@ import com.ibm.as400.access.IFSFile;
  */
 public class SourceScanner {
   private static final Logger logger = LoggerFactory.getLogger(SourceScanner.class);
+
+  private static final Set<String> SKIP_DIRS = new HashSet<String>(
+      Arrays.asList(".git", ".mc", "target", "node_modules"));
+  private static final Set<String> SKIP_EXTENSIONS = new HashSet<String>(
+      Arrays.asList(".yaml", ".yml", ".md", ".txt", ".class", ".jar", ".png", ".jpg", ".gif"));
 
   private final AS400 system; // may be null when scanning local only
   private final boolean verbose;
@@ -42,11 +49,18 @@ public class SourceScanner {
     /** Path relative to scan root, using forward slashes (for SRCSTMF). */
     public final String relativePath;
     public final String fileName;
+    /** Pre-parsed target identity (may be null if constructed directly outside scan). */
+    final SourceNaming.ParsedName parsed;
 
     public CandidateSource(String absolutePath, String relativePath, String fileName) {
+      this(absolutePath, relativePath, fileName, null);
+    }
+
+    CandidateSource(String absolutePath, String relativePath, String fileName, SourceNaming.ParsedName parsed) {
       this.absolutePath = absolutePath;
       this.relativePath = relativePath;
       this.fileName = fileName;
+      this.parsed = parsed;
     }
   }
 
@@ -57,6 +71,7 @@ public class SourceScanner {
     if (root == null || root.trim().isEmpty()) {
       throw new IllegalArgumentException("Scan root path is required");
     }
+    notTargets.clear();
 
     String normalizedRoot = root.trim();
     // Strip trailing slashes except root "/"
@@ -84,23 +99,48 @@ public class SourceScanner {
     return scanIfs(ifsRoot, normalizedRoot);
   }
 
-  private List<CandidateSource> scanLocal(Path root) throws IOException {
-    List<CandidateSource> result = new ArrayList<>();
-    try (Stream<Path> walk = Files.walk(root)) {
-      List<Path> files = walk
-          .filter(Files::isRegularFile)
-          .filter(p -> !shouldSkipPath(p.toString()))
-          /* Same order on every OS (Path order is case-insensitive on Windows): it decides which of two
-             same-named sources is kept and the order of independent targets */
-          .sorted(Comparator.comparing((Path p) -> root.relativize(p).toString().replace('\\', '/')))
-          .collect(Collectors.toList());
+  private List<CandidateSource> scanLocal(final Path root) throws IOException {
+    final List<Path> files = new ArrayList<Path>();
+    final List<String> relPaths = new ArrayList<String>();
+    Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+      @Override
+      public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+        if (!dir.equals(root)) {
+          Path name = dir.getFileName();
+          if (name != null && SKIP_DIRS.contains(name.toString().toLowerCase(Locale.ROOT))) {
+            return FileVisitResult.SKIP_SUBTREE;
+          }
+        }
+        return FileVisitResult.CONTINUE;
+      }
 
-      for (Path file : files) {
+      @Override
+      public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+        if (!attrs.isRegularFile() && !(attrs.isSymbolicLink() && Files.isRegularFile(file))) {
+          return FileVisitResult.CONTINUE;
+        }
         String fileName = file.getFileName().toString();
-        Path rel = root.relativize(file);
-        String relativePath = rel.toString().replace('\\', '/');
-        if (skipped(fileName, relativePath)) continue;
-        result.add(new CandidateSource(file.toAbsolutePath().toString(), relativePath, fileName));
+        if (shouldSkipFileName(fileName)) return FileVisitResult.CONTINUE;
+        files.add(file);
+        relPaths.add(root.relativize(file).toString().replace('\\', '/'));
+        return FileVisitResult.CONTINUE;
+      }
+    });
+
+    /* Same order on every OS (Path order is case-insensitive on Windows): it decides which of two
+       same-named sources is kept and the order of independent targets */
+    Integer[] order = new Integer[files.size()];
+    for (int i = 0; i < order.length; i++) order[i] = i;
+    Arrays.sort(order, (a, b) -> relPaths.get(a).compareTo(relPaths.get(b)));
+
+    List<CandidateSource> result = new ArrayList<CandidateSource>(order.length);
+    for (int idx : order) {
+      Path file = files.get(idx);
+      String fileName = file.getFileName().toString();
+      String relativePath = relPaths.get(idx);
+      SourceNaming.ParsedName parsed = acceptOrSkip(fileName, relativePath);
+      if (parsed != null) {
+        result.add(new CandidateSource(file.toAbsolutePath().toString(), relativePath, fileName, parsed));
       }
     }
     if (verbose) logger.info("Found {} source candidates under {}", result.size(), root);
@@ -108,7 +148,7 @@ public class SourceScanner {
   }
 
   private List<CandidateSource> scanIfs(IFSFile dir, String rootPath) throws Exception {
-    List<CandidateSource> result = new ArrayList<>();
+    List<CandidateSource> result = new ArrayList<CandidateSource>();
     scanIfsRecursive(dir, rootPath, result);
     Collections.sort(result, (a, b) -> a.relativePath.compareTo(b.relativePath));  // same order as a local scan
     if (verbose) logger.info("Found {} source candidates under {}", result.size(), rootPath);
@@ -121,19 +161,21 @@ public class SourceScanner {
     if (children == null) return;
 
     for (IFSFile child : children) {
-      String path = child.getPath();
-      if (shouldSkipPath(path)) continue;
-
+      String fileName = child.getName();
       if (child.isDirectory()) {
+        if (SKIP_DIRS.contains(fileName.toLowerCase(Locale.ROOT))) continue;
         scanIfsRecursive(child, rootPath, out);
         continue;
       }
       if (!child.isFile()) continue;
+      if (shouldSkipFileName(fileName)) continue;
 
-      String fileName = child.getName();
+      String path = child.getPath();
       String relativePath = toRelative(rootPath, path);
-      if (skipped(fileName, relativePath)) continue;
-      out.add(new CandidateSource(path, relativePath, fileName));
+      SourceNaming.ParsedName parsed = acceptOrSkip(fileName, relativePath);
+      if (parsed != null) {
+        out.add(new CandidateSource(path, relativePath, fileName, parsed));
+      }
     }
   }
 
@@ -144,13 +186,13 @@ public class SourceScanner {
     return notTargets;
   }
 
-  /* Not a target: kept in notTargets when it is named as a source */
-  private boolean skipped(String fileName, String relativePath) {
-    if (SourceNaming.parseFileName(fileName).isPresent()) return false;
-    String why = SourceNaming.notTarget(fileName);
-    if (why != null) notTargets.put(relativePath, why);
+  /* Single-pass parse: returns ParsedName when accepted, else records why in notTargets when named as a source */
+  private SourceNaming.ParsedName acceptOrSkip(String fileName, String relativePath) {
+    SourceNaming.ParseResult parsed = SourceNaming.parse(fileName);
+    if (parsed.parsed != null) return parsed.parsed;
+    if (parsed.notTargetReason != null) notTargets.put(relativePath, parsed.notTargetReason);
     if (verbose) logger.info("Skipping unrecognized source name: {}", fileName);
-    return true;
+    return null;
   }
 
   private static String toRelative(String root, String absolute) {
@@ -165,15 +207,9 @@ public class SourceScanner {
     return absolute;
   }
 
-  private static boolean shouldSkipPath(String path) {
-    String lower = path.replace('\\', '/').toLowerCase(Locale.ROOT);
-    if (lower.contains("/.git/") || lower.endsWith("/.git")) return true;
-    if (lower.contains("/.mc/")) return true;  // import_source's reference copies are read, never built
-    if (lower.contains("/target/") || lower.contains("/node_modules/")) return true;
-    if (lower.endsWith(".yaml") || lower.endsWith(".yml")) return true;
-    if (lower.endsWith(".md") || lower.endsWith(".txt")) return true;
-    if (lower.endsWith(".class") || lower.endsWith(".jar")) return true;
-    if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".gif")) return true;
-    return false;
+  private static boolean shouldSkipFileName(String fileName) {
+    int dot = fileName.lastIndexOf('.');
+    if (dot < 0) return false;
+    return SKIP_EXTENSIONS.contains(fileName.substring(dot).toLowerCase(Locale.ROOT));
   }
 }

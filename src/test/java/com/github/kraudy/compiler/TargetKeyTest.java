@@ -375,4 +375,39 @@ public class TargetKeyTest {
     assertEquals("''/source/route''", key.get(ParamCmd.SRCSTMF));
   }
 
+  @Test
+  void testSetLibraryRefreshesCachedIdentity() {
+    TargetKey curlib = new TargetKey("curlib.HELLO.PGM.RPGLE");
+    assertTrue(curlib.isCurLib());
+    assertEquals("CURLIB.HELLO.PGM.RPGLE", curlib.asString());
+
+    curlib.setLibrary("MYLIB");
+    TargetKey expected = new TargetKey("MYLIB.HELLO.PGM.RPGLE");
+    assertFalse(curlib.isCurLib());
+    assertEquals("MYLIB.HELLO.PGM.RPGLE", curlib.asString());
+    assertEquals(expected, curlib);
+    assertEquals(expected.hashCode(), curlib.hashCode());
+  }
+
+  @Test
+  void testCompilationPatternTablesConsistent() {
+    for (CompilationPattern.CompCmd cmd : CompilationPattern.CompCmd.values()) {
+      for (ParamCmd param : CompilationPattern.getCommandPattern(cmd)) {
+        assertTrue(CompilationPattern.hasParam(cmd, param), cmd + " missing " + param);
+      }
+      if (cmd.identityParam != null) {
+        assertTrue(cmd.isIdentityParam(cmd.identityParam), cmd.name());
+      }
+    }
+    assertTrue(CompilationPattern.CompCmd.CRTSRVPGM.isIdentityParam(ParamCmd.MODULE));
+    for (ParamCmd p : ParamCmd.values()) {
+      assertSame(p, ParamCmd.tryParse(p.name().toLowerCase()));
+    }
+    for (CompilationPattern.ValCmd v : CompilationPattern.ValCmd.values()) {
+      assertSame(v, CompilationPattern.ValCmd.tryParse(v.toString()));
+    }
+    assertNull(ParamCmd.tryParse("NOT_A_PARAM"));
+    assertNull(CompilationPattern.ValCmd.tryParse("*NOT_A_VAL"));
+  }
+
 }

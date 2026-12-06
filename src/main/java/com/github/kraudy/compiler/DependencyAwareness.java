@@ -11,6 +11,7 @@ import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -120,6 +121,17 @@ public class DependencyAwareness {
       "^.{5}[Dd]\\s*([A-Z0-9$#@_]+)(?:\\s*\\.\\.\\.|\\s+PR\\b)",
       Pattern.CASE_INSENSITIVE);
 
+  private static final Pattern EXPORT_PROC_PATTERN = Pattern.compile(
+      "\\bdcl-proc\\s+([A-Z0-9_]+)\\b.*?\\bexport\\b",
+      Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+  private static final Pattern FIXED_EXPORT_PROC_PATTERN = Pattern.compile(
+      "^\\s*P\\s*([A-Z0-9]+)\\s+B\\b.*\\bEXPORT\\b",
+      Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
+  private static final Pattern IDENT_128 = Pattern.compile("[A-Z0-9$#@_]{1,128}");
+  private static final Pattern IDENT_10 = Pattern.compile("[A-Z0-9$#@_]{1,10}");
+  private static final Pattern SQL_IDENT_10 = Pattern.compile("[A-Z$#@][A-Z0-9$#@_]{0,9}");
+  private static final Pattern SQL_STRING_LITERAL = Pattern.compile("'(?:[^']|'')*'");
+
   private final AS400 system;
   private final boolean debug;
   private final boolean verbose;
@@ -148,6 +160,14 @@ public class DependencyAwareness {
   /** *MODULE → BNDDIR names from ctl-opt / H-spec (not compile edges). */
   private final ConcurrentHashMap<TargetKey, Set<String>> moduleBndDirs = new ConcurrentHashMap<>();
 
+  /** Per-run precomputed indexes & caches (cleared in finally at end of detectDependencies). */
+  private final Map<TargetKey, Set<String>> srvpgmModulesIndex = new HashMap<TargetKey, Set<String>>();
+  private final Map<String, TargetKey> moduleToSrvpgmIndex = new HashMap<String, TargetKey>();
+  private final ConcurrentHashMap<String, String> sourceCache = new ConcurrentHashMap<String, String>();
+  private final ConcurrentHashMap<String, Set<String>> includeProtoCache = new ConcurrentHashMap<String, Set<String>>();
+  private final ConcurrentHashMap<String, Set<String>> includeCopyPathsCache = new ConcurrentHashMap<String, Set<String>>();
+  private final ConcurrentHashMap<File, Map<String, File>> dirListingCache = new ConcurrentHashMap<File, Map<String, File>>();
+
   /** Scan base directory for resolving relative /copy paths. */
   private String includeBaseDir;
 
@@ -157,10 +177,13 @@ public class DependencyAwareness {
     this.verbose = verbose;
   }
 
-  public void detectDependencies(BuildSpec globalSpec) throws Exception{
+  public void detectDependencies(BuildSpec globalSpec) throws Exception {
+    detectDependencies(globalSpec, null);
+  }
+
+  void detectDependencies(BuildSpec globalSpec, Map<String, String> preloadedSources) throws Exception {
 
     if (verbose) logger.info("Detecting source object dependencies");
-    /* This let us map name string to object name. TODO: There has to be a better way of doing this */
 
     this.totalTargets = globalSpec.targets.size();
     this.processed.set(0);
@@ -168,7 +191,31 @@ public class DependencyAwareness {
     this.exportToSrvpgm.clear();
     this.bnddirMembership.clear();
     this.moduleBndDirs.clear();
+    this.fileOverrideMap.clear();
+    this.srvpgmModulesIndex.clear();
+    this.moduleToSrvpgmIndex.clear();
+    this.sourceCache.clear();
+    this.includeProtoCache.clear();
+    this.includeCopyPathsCache.clear();
+    this.dirListingCache.clear();
     this.includeBaseDir = null;
+
+    if (preloadedSources != null && !preloadedSources.isEmpty()) {
+      this.sourceCache.putAll(preloadedSources);
+    }
+
+    try {
+      detectDependenciesInternal(globalSpec);
+    } finally {
+      /* Release per-run source and directory caches so long-lived MCP instances hold zero file text */
+      this.sourceCache.clear();
+      this.includeProtoCache.clear();
+      this.includeCopyPathsCache.clear();
+      this.dirListingCache.clear();
+    }
+  }
+
+  private void detectDependenciesInternal(BuildSpec globalSpec) throws Exception {
 
     keyLookup.clear();
     projectCmds.clear();
@@ -248,8 +295,9 @@ public class DependencyAwareness {
       }
     }
 
-    // Phase 1: Process only modules to populate the export map
-    List<CompletableFuture<Void>> moduleFutures = new ArrayList<>();
+    // Phase 1: Process only modules to populate the export map (deterministic target-order merge)
+    List<TargetKey> moduleOrder = new ArrayList<TargetKey>();
+    Map<TargetKey, CompletableFuture<Set<String>>> moduleFutures = new LinkedHashMap<TargetKey, CompletableFuture<Set<String>>>();
     for (Map.Entry<TargetKey, BuildSpec.TargetSpec> entry : globalSpec.targets.entrySet()) {
       TargetKey target = entry.getKey();
 
@@ -257,9 +305,20 @@ public class DependencyAwareness {
       if (!target.containsStreamFile()) continue;
 
       String fullPath = resolveFullPath(baseDir, target.getStreamFile());
-      moduleFutures.add(collectExportedProceduresAsync(target, fullPath));
+      moduleOrder.add(target);
+      moduleFutures.put(target, collectExportedProceduresAsync(target, fullPath));
     }
-    CompletableFuture.allOf(moduleFutures.toArray(new CompletableFuture[0])).join();
+    if (!moduleFutures.isEmpty()) {
+      CompletableFuture.allOf(moduleFutures.values().toArray(new CompletableFuture[0])).join();
+      for (TargetKey mod : moduleOrder) {
+        Set<String> exports = moduleFutures.get(mod).join();
+        if (exports != null) {
+          for (String export : exports) {
+            exportedProcToModule.put(export, mod);
+          }
+        }
+      }
+    }
     showLogs(globalSpec);
 
     globalSpec.setExportedProcedures(exportedProcToModule);
@@ -269,6 +328,9 @@ public class DependencyAwareness {
 
     /* SRVPGM → its modules, binder source or not (EXPORT(*ALL) has none) */
     applySrvpgmModuleDeps(globalSpec);
+
+    /* Precompute O(1) SRVPGM <-> MODULE membership indexes once for all remaining phases */
+    buildSrvpgmModuleIndex(globalSpec);
 
     this.includeBaseDir = baseDir;
     buildExportToSrvpgmMap(globalSpec, baseDir);
@@ -286,6 +348,12 @@ public class DependencyAwareness {
 
       if (!target.containsStreamFile()) {
         if (verbose) logger.info("Target " + target.asString() + " does not contains stream file to scan");
+        continue;
+      }
+
+      /* CRTSRVPGM binder sources were already scanned for EXPORT SYMBOL / MODULEs; Phase 2 has no CRTSRVPGM extractors */
+      if (target.getCompilationCommand() == CompCmd.CRTSRVPGM) {
+        processed.incrementAndGet();
         continue;
       }
 
@@ -448,7 +516,44 @@ public class DependencyAwareness {
    * Map export symbols to the *SRVPGM that provides them (binder EXPORT and/or
    * module exports for modules listed on the srvpgm).
    */
+  private void buildSrvpgmModuleIndex(BuildSpec globalSpec) {
+    for (Map.Entry<TargetKey, BuildSpec.TargetSpec> entry : globalSpec.targets.entrySet()) {
+      TargetKey srv = entry.getKey();
+      if (!srv.isServiceProgram()) continue;
+      Set<String> modNames = new LinkedHashSet<String>();
+      BuildSpec.TargetSpec ts = entry.getValue();
+      if (ts != null && ts.params.containsKey(ParamCmd.MODULE)) {
+        String mods = ts.params.get(ParamCmd.MODULE);
+        if (mods != null) {
+          for (String part : Utilities.WHITESPACE.split(mods.trim())) {
+            String n = stripLibQualifier(part);
+            if (n != null && !n.isEmpty()) modNames.add(n);
+          }
+        }
+      }
+      if (srv.getCompilationCommand() == CompCmd.CRTSRVPGM) {
+        for (String mod : srv.getModulesNameList()) {
+          String n = stripLibQualifier(mod);
+          if (n != null && !n.isEmpty()) modNames.add(n);
+        }
+      }
+      srvpgmModulesIndex.put(srv, modNames);
+      for (String modName : modNames) {
+        moduleToSrvpgmIndex.putIfAbsent(modName, srv);
+      }
+    }
+  }
+
   private void buildExportToSrvpgmMap(BuildSpec globalSpec, String baseDir) {
+    /* Group exports by module name once: O(E) instead of O(S * E) */
+    Map<String, List<String>> exportsByModule = new HashMap<String, List<String>>();
+    for (Map.Entry<String, TargetKey> ex : exportedProcToModule.entrySet()) {
+      TargetKey mod = ex.getValue();
+      if (mod == null || !mod.isModule()) continue;
+      exportsByModule.computeIfAbsent(mod.getObjectName().toUpperCase(), k -> new ArrayList<String>())
+          .add(ex.getKey().toUpperCase());
+    }
+
     for (Map.Entry<TargetKey, BuildSpec.TargetSpec> entry : globalSpec.targets.entrySet()) {
       TargetKey srv = entry.getKey();
       if (!srv.isServiceProgram()) continue;
@@ -471,29 +576,13 @@ public class DependencyAwareness {
       }
 
       /* Module list → exports from those modules */
-      Set<String> modNames = new LinkedHashSet<>();
-      BuildSpec.TargetSpec ts = entry.getValue();
-      if (ts != null && ts.params.containsKey(ParamCmd.MODULE)) {
-        String mods = ts.params.get(ParamCmd.MODULE);
-        if (mods != null) {
-          for (String part : mods.trim().split("\\s+")) {
-            if (!part.isEmpty()) modNames.add(stripLibQualifier(part));
-          }
+      Set<String> modNames = srvpgmModulesIndex.getOrDefault(srv, Collections.<String>emptySet());
+      for (String modName : modNames) {
+        List<String> syms = exportsByModule.get(modName);
+        if (syms == null) continue;
+        for (String sym : syms) {
+          putExportSrvpgm(sym, srv);
         }
-      }
-      try {
-        if (srv.getCompilationCommand() == CompilationPattern.CompCmd.CRTSRVPGM) {
-          for (String mod : srv.getModulesNameList()) {
-            modNames.add(stripLibQualifier(mod));
-          }
-        }
-      } catch (Exception ignore) {}
-
-      for (Map.Entry<String, TargetKey> ex : exportedProcToModule.entrySet()) {
-        TargetKey mod = ex.getValue();
-        if (mod == null || !mod.isModule()) continue;
-        if (!modNames.contains(mod.getObjectName().toUpperCase())) continue;
-        putExportSrvpgm(ex.getKey().toUpperCase(), srv);
       }
     }
     if (verbose) {
@@ -751,6 +840,8 @@ public class DependencyAwareness {
   }
 
   private List<String> srvpgmModuleNames(TargetKey srv, BuildSpec.TargetSpec spec) {
+    Set<String> indexed = srvpgmModulesIndex.get(srv);
+    if (indexed != null) return new ArrayList<String>(indexed);
     Set<String> names = new LinkedHashSet<String>();
     try {
       for (String m : srv.getModulesNameList()) {
@@ -760,7 +851,7 @@ public class DependencyAwareness {
     } catch (Exception ignore) {}
     String fromSpec = spec.params.get(ParamCmd.MODULE);
     if (fromSpec != null) {
-      for (String part : fromSpec.trim().split("\\s+")) {
+      for (String part : Utilities.WHITESPACE.split(fromSpec.trim())) {
         if (part.isEmpty()) continue;
         String n = stripLibQualifier(part);
         if (n != null && !n.isEmpty()) names.add(n);
@@ -814,7 +905,10 @@ public class DependencyAwareness {
   }
 
   private void collectIncludes(String sourceCode, String fromPath, Set<String> resolved) {
-    for (String rel : findCopyIncludePaths(sourceCode)) {
+    Set<String> copyPaths = fromPath != null
+        ? includeCopyPathsCache.computeIfAbsent(fromPath, p -> findCopyIncludePaths(sourceCode))
+        : findCopyIncludePaths(sourceCode);
+    for (String rel : copyPaths) {
       String path = resolveIncludePath(rel, fromPath);
       if (path == null || !resolved.add(path)) continue;
       try {
@@ -836,12 +930,19 @@ public class DependencyAwareness {
 
     Set<String> protoNames = new LinkedHashSet<>();
     for (String resolved : target.getIncludeFiles()) {
-      try {
-        String inc = readSource(resolved);
-        extractPrototypeNames(inc, protoNames);
-      } catch (Exception e) {
-        if (verbose) logs.add("Could not read include " + resolved + ": " + e.getMessage());
+      Set<String> cached = includeProtoCache.get(resolved);
+      if (cached == null) {
+        try {
+          Set<String> parsed = new LinkedHashSet<String>();
+          extractPrototypeNames(readSource(resolved), parsed);
+          cached = parsed;
+          includeProtoCache.put(resolved, cached);
+        } catch (Exception e) {
+          if (verbose) logs.add("Could not read include " + resolved + ": " + e.getMessage());
+          continue;
+        }
       }
+      protoNames.addAll(cached);
     }
 
     for (String proto : protoNames) {
@@ -876,6 +977,8 @@ public class DependencyAwareness {
 
   private TargetKey findSrvpgmForModule(TargetKey mod) {
     if (mod == null || !mod.isModule()) return null;
+    TargetKey indexed = moduleToSrvpgmIndex.get(mod.getObjectName().toUpperCase());
+    if (indexed != null) return indexed;
     for (TargetKey k : keyLookup.values()) {
       if (moduleBelongsToSrvpgm(mod, k)) return k;
     }
@@ -891,6 +994,8 @@ public class DependencyAwareness {
       return false;
     }
     String modName = mod.getObjectName().toUpperCase();
+    Set<String> indexed = srvpgmModulesIndex.get(srv);
+    if (indexed != null) return indexed.contains(modName);
     try {
       for (String m : srv.getModulesNameList()) {
         if (modName.equals(stripLibQualifier(m))) return true;
@@ -901,17 +1006,16 @@ public class DependencyAwareness {
 
   private static Set<String> findCopyIncludePaths(String sourceCode) {
     Set<String> paths = new LinkedHashSet<>();
-    try (java.util.Scanner sc = new java.util.Scanner(sourceCode)) {
-      while (sc.hasNextLine()) {
-        String line = sc.nextLine();
-        if (isRpgCommentLine(line)) continue;
-        Matcher m = COPY_INCLUDE_DIR.matcher(line);
-        if (!m.find()) continue;
-        String path = m.group(2);
-        /* Strip trailing junk */
-        path = path.replaceAll("[,;]+$", "");
-        if (!path.isEmpty()) paths.add(path);
-      }
+    for (String line : Utilities.LINE_BREAK.split(sourceCode)) {
+      if (line.indexOf('/') < 0) continue;
+      if (isRpgCommentLine(line)) continue;
+      Matcher m = COPY_INCLUDE_DIR.matcher(line);
+      if (!m.find()) continue;
+      String path = m.group(2);
+      /* Strip trailing junk */
+      int end = path.length();
+      while (end > 0 && (path.charAt(end - 1) == ',' || path.charAt(end - 1) == ';')) end--;
+      if (end > 0) paths.add(end == path.length() ? path : path.substring(0, end));
     }
     return paths;
   }
@@ -919,10 +1023,17 @@ public class DependencyAwareness {
   /** Free-form {@code //} or fixed-form {@code *} in column 7. */
   private static boolean isRpgCommentLine(String line) {
     if (line == null) return false;
-    if (line.trim().startsWith("//")) return true;
-    return line.length() >= 7
-        && line.charAt(6) == '*'
-        && !line.substring(0, 6).matches(".*\\S.*");
+    int len = line.length();
+    int i = 0;
+    while (i < len && line.charAt(i) <= ' ') i++;
+    if (i + 1 < len && line.charAt(i) == '/' && line.charAt(i + 1) == '/') return true;
+    if (len >= 7 && line.charAt(6) == '*') {
+      for (int c = 0; c < 6; c++) {
+        if (!Character.isWhitespace(line.charAt(c))) return false;
+      }
+      return true;
+    }
+    return false;
   }
 
   private String resolveIncludePath(String rel, String programFullPath) {
@@ -959,7 +1070,7 @@ public class DependencyAwareness {
     return null;
   }
 
-  private static File findFileIgnoreCase(File root, String relative) {
+  private File findFileIgnoreCase(File root, String relative) {
     String[] parts = relative.replace('\\', '/').split("/");
     File cur = root;
     for (String part : parts) {
@@ -969,15 +1080,17 @@ public class DependencyAwareness {
         if (cur == null) return null;
         continue;
       }
-      File[] kids = cur.listFiles();
-      if (kids == null) return null;
-      File next = null;
-      for (File k : kids) {
-        if (k.getName().equalsIgnoreCase(part)) {
-          next = k;
-          break;
+      Map<String, File> entries = dirListingCache.get(cur);
+      if (entries == null) {
+        File[] kids = cur.listFiles();
+        if (kids == null) return null;
+        entries = new HashMap<String, File>(kids.length * 2);
+        for (File k : kids) {
+          entries.put(k.getName().toLowerCase(java.util.Locale.ROOT), k);
         }
+        dirListingCache.put(cur, entries);
       }
+      File next = entries.get(part.toLowerCase(java.util.Locale.ROOT));
       if (next == null) return null;
       cur = next;
     }
@@ -985,7 +1098,7 @@ public class DependencyAwareness {
   }
 
   private static void extractPrototypeNames(String includeSource, Set<String> out) {
-    String[] lines = includeSource.split("\\R", -1);
+    String[] lines = Utilities.LINE_BREAK.split(includeSource, -1);
     for (int i = 0; i < lines.length; i++) {
       String line = lines[i];
       String trimmed = line.trim();
@@ -995,16 +1108,18 @@ public class DependencyAwareness {
       Matcher dcl = DCL_PR_NAME.matcher(line);
       if (dcl.find()) {
         String name = dcl.group(1).toUpperCase();
-        String window = line;
-        for (int j = i; j < Math.min(i + 15, lines.length); j++) {
-          window += " " + lines[j];
-          if (lines[j].toLowerCase().contains("end-pr")) break;
+        StringBuilder window = new StringBuilder(line);
+        int limit = Math.min(i + 15, lines.length);
+        for (int j = i; j < limit; j++) {
+          String l = lines[j];
+          window.append(' ').append(l);
+          if (l.toLowerCase(java.util.Locale.ROOT).contains("end-pr")) break;
         }
-        String winLow = window.toLowerCase();
+        String winLow = window.toString().toLowerCase(java.util.Locale.ROOT);
         if (winLow.contains("extpgm") || winLow.contains("extproc(*system")) {
           continue; // dynamic call, not bound export
         }
-        if (name.matches("[A-Z0-9$#@_]{1,128}")) out.add(name);
+        if (IDENT_128.matcher(name).matches()) out.add(name);
         continue;
       }
 
@@ -1013,10 +1128,9 @@ public class DependencyAwareness {
         Matcher fix = FIXED_D_PR.matcher(line);
         if (fix.find()) {
           String name = fix.group(1).toUpperCase();
-          String low = line.toLowerCase();
-          if (low.contains("extpgm")) continue;
+          if (line.toLowerCase(java.util.Locale.ROOT).contains("extpgm")) continue;
           /* continuation name... — still a proto name */
-          if (name.matches("[A-Z0-9$#@_]{1,128}")) out.add(name);
+          if (IDENT_128.matcher(name).matches()) out.add(name);
         }
       }
     }
@@ -1029,45 +1143,55 @@ public class DependencyAwareness {
       s = s.substring(2, s.length() - 2).trim();
     }
     s = s.replace("'", "").trim();
-    if (s.contains("/")) {
-      s = s.replaceAll("^.*[\\\\/]", "");
-    }
+    int sep = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+    if (sep >= 0) s = s.substring(sep + 1);
     return s;
   }
 
-  private static String resolveFullPath(String baseDir, String streamFile) {
-    if (streamFile == null) return baseDir;
-    String rel = Utilities.textOf(streamFile);
-    if (rel.startsWith("/") || (rel.length() > 2 && rel.charAt(1) == ':')) {
-      return rel;
-    }
-    if (baseDir.endsWith("/") || baseDir.endsWith("\\")) {
-      return baseDir + rel;
-    }
-    return baseDir + "/" + rel;
+  private static String stripOuterQuotes(String s) {
+    if (s.isEmpty()) return s;
+    int start = (s.charAt(0) == '"' || s.charAt(0) == '\'') ? 1 : 0;
+    int end = (s.length() > start && (s.charAt(s.length() - 1) == '"' || s.charAt(s.length() - 1) == '\''))
+        ? s.length() - 1 : s.length();
+    return (start == 0 && end == s.length()) ? s : s.substring(start, end);
   }
 
-  /** Read source from local filesystem if present, otherwise from IFS. */
+  private static String stripSchemaOrLib(String s) {
+    int sep = Math.max(s.lastIndexOf('/'), s.lastIndexOf('.'));
+    return sep >= 0 ? s.substring(sep + 1) : s;
+  }
+
+  private static String resolveFullPath(String baseDir, String streamFile) {
+    return Utilities.resolveFullPath(baseDir, streamFile);
+  }
+
+  /** Read source from per-run cache, else local filesystem if present, otherwise from IFS. */
   private String readSource(String fullPath) throws Exception {
+    String cached = sourceCache.get(fullPath);
+    if (cached != null) return cached;
+
+    String content;
     File local = new File(fullPath);
     if (local.isFile()) {
       try (InputStream stream = new FileInputStream(local)) {
-        return new String(readAllBytes(stream), StandardCharsets.UTF_8);
+        content = new String(readAllBytes(stream), StandardCharsets.UTF_8);
+      }
+    } else {
+      if (system == null) {
+        throw new RuntimeException(
+            "Source file not found locally and no AS400 connection: " + fullPath);
+      }
+
+      IFSFile sourceFile = new IFSFile(system, fullPath);
+      if (!sourceFile.exists()) {
+        throw new RuntimeException("Source file not found: " + fullPath);
+      }
+      try (InputStream stream = new IFSFileInputStream(sourceFile)) {
+        content = new String(readAllBytes(stream), StandardCharsets.UTF_8);
       }
     }
-
-    if (system == null) {
-      throw new RuntimeException(
-          "Source file not found locally and no AS400 connection: " + fullPath);
-    }
-
-    IFSFile sourceFile = new IFSFile(system, fullPath);
-    if (!sourceFile.exists()) {
-      throw new RuntimeException("Source file not found: " + fullPath);
-    }
-    try (InputStream stream = new IFSFileInputStream(sourceFile)) {
-      return new String(readAllBytes(stream), StandardCharsets.UTF_8);
-    }
+    sourceCache.putIfAbsent(fullPath, content);
+    return content;
   }
 
   private static byte[] readAllBytes(InputStream stream) throws Exception {
@@ -1096,63 +1220,47 @@ public class DependencyAwareness {
     targetLogs.clear();
   }
 
-  private CompletableFuture<Void> collectExportedProceduresAsync(TargetKey target, String fullPath) {
-  return CompletableFuture.runAsync(() -> {
+  private CompletableFuture<Set<String>> collectExportedProceduresAsync(TargetKey target, String fullPath) {
+  return CompletableFuture.supplyAsync(() -> {
     List<String> logs = new ArrayList<>();
-    Set<String> exportedProcs = new HashSet<>();
+    Set<String> exportedProcs = new LinkedHashSet<>();
 
-    try{ 
+    try {
       if (verbose) logs.add("Scannig sources for exports: " + target.asString());
 
       String sourceCode = withoutComments(readSource(fullPath), target.getCompilationCommand());
 
       logs.add("Dependencies of " + target.asString());
 
-      // Pattern for free-format: dcl-proc ProcName export;  (EXPORT can appear after name or params)
-      // We capture the word immediately after dcl-proc as the procedure name
-      Pattern exportProcPattern = Pattern.compile(
-          "\\bdcl-proc\\s+([A-Z0-9_]+)\\b.*?\\bexport\\b",
-          Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
-
-      Matcher matcher = exportProcPattern.matcher(sourceCode);
-
+      Matcher matcher = EXPORT_PROC_PATTERN.matcher(sourceCode);
       while (matcher.find()) {
         String procName = matcher.group(1).toUpperCase();
-        if (procName.isEmpty()) continue;
-        exportedProcs.add(procName);
+        if (!procName.isEmpty()) exportedProcs.add(procName);
       }
 
-      // NEW: fixed-format pattern for P-spec procedures with EXPORT
-      Pattern fixedExportProcPattern = Pattern.compile(
-          "^\\s*P\\s*([A-Z0-9]+)\\s+B\\b.*\\bEXPORT\\b",
-          Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
-
-      Matcher fixedMatcher = fixedExportProcPattern.matcher(sourceCode);
-
+      Matcher fixedMatcher = FIXED_EXPORT_PROC_PATTERN.matcher(sourceCode);
       while (fixedMatcher.find()) {
         String procName = fixedMatcher.group(1).toUpperCase();
-        if (procName.isEmpty()) continue;
-        exportedProcs.add(procName);
+        if (!procName.isEmpty()) exportedProcs.add(procName);
       }
 
-      if (exportedProcs.isEmpty()){
+      if (exportedProcs.isEmpty()) {
         logs.add("No Exported procedures found in " + target.asString());
-        return;
+        return exportedProcs;
       }
 
       logs.add("Exported procedures found in " + target.asString());
-      for (String export: exportedProcs) {
+      for (String export : exportedProcs) {
         logs.add("EXPORT " + export);
-        exportedProcToModule.put(export, target);
-      } 
+      }
 
     } catch (Exception e) {
       logs.add("ERROR processing exports " + target.asString() + ": " + e.getMessage());
     } finally {
       targetLogs.put(target, logs);  // Store for later ordered printing
     }
-    }
-    );
+    return exportedProcs;
+    });
   }
 
   private CompletableFuture<Void> processTargetAsync(TargetKey target, String fullPath) {
@@ -1265,18 +1373,19 @@ public class DependencyAwareness {
         case CRTBNDCL:
         case CRTCLPGM:
         case CRTCLMOD:
-          getClCallDependencies(target, sourceCode, logs);
-          getClUserCmdDependencies(target, sourceCode, logs);
+          BitSet clQuoted = quoted(sourceCode);
+          getClCallDependencies(target, sourceCode, clQuoted, logs);
+          getClUserCmdDependencies(target, sourceCode, clQuoted, logs);
           break;
       }
 
       /* Get SQL dependencies */
       switch (target.getCompilationCommand()) {
         case RUNSQLSTM:
-          // Existing embedded if needed
-          getEmbeddedSqlDependencies(target, sourceCode, logs);  // Keep for procedures/functions
-          // New DDL detection
-          getSqlDdlTableDependencies(target, sourceCode, logs);
+          String sql = sqlForTables(sourceCode);
+          Set<String> ctes = sqlCteNames(sql);
+          getEmbeddedSqlDependencies(target, sql, ctes, logs);  // Keep for procedures/functions
+          getSqlDdlTableDependencies(target, sql, ctes, logs);
           break;
       }
 
@@ -1286,8 +1395,10 @@ public class DependencyAwareness {
       if (target.getChildsCount() == 0) logs.add(target.asString() + ": No dependencies found");
       targetLogs.put(target, logs);  // Store for later ordered printing
       int count = processed.incrementAndGet();
-      double percent = count * 100.0 / totalTargets;
-      logger.info("Processed {} of {} targets ({}%)", count, totalTargets, String.format("%.1f", percent));
+      if (logger.isInfoEnabled()) {
+        double percent = count * 100.0 / totalTargets;
+        logger.info("Processed {} of {} targets ({}%)", count, totalTargets, String.format("%.1f", percent));
+      }
     }
     }
     );
@@ -1445,18 +1556,17 @@ public class DependencyAwareness {
     }
   }
 
-  private void getClCallDependencies(TargetKey target, String sourceCode, List<String> logs) {
+  private void getClCallDependencies(TargetKey target, String sourceCode, BitSet text, List<String> logs) {
     Set<String> calledPgms = new HashSet<>();
-    BitSet text = quoted(sourceCode);
 
     Matcher m = CALL_PGM_PATTERN.matcher(sourceCode);
     while (m.find()) {
       if (text.get(m.start())) continue;  // MSGDTA('... CALL X ...'): words of a message, not a call
       String full = m.group(1).trim().toUpperCase();
       // Strip library if qualified (MYLIB/PGM -> PGM)
-      String pgm = full.replaceAll("^.*[\\/]", "");
-      if (pgm.isEmpty()) continue;
-      if (!pgm.matches("[A-Z0-9$#@_]{1,10}")) continue;
+      int slash = full.lastIndexOf('/');
+      String pgm = slash >= 0 ? full.substring(slash + 1) : full;
+      if (pgm.isEmpty() || !IDENT_10.matcher(pgm).matches()) continue;
       calledPgms.add(pgm);
     }
 
@@ -1487,11 +1597,10 @@ public class DependencyAwareness {
    * Only statement-leading tokens are matched so system commands and mid-line
    * mentions are ignored unless they equal a project CMD name.
    */
-  private void getClUserCmdDependencies(TargetKey target, String sourceCode, List<String> logs) {
+  private void getClUserCmdDependencies(TargetKey target, String sourceCode, BitSet text, List<String> logs) {
     if (projectCmdStmtPattern == null || projectCmds.isEmpty()) return;
 
     Set<String> found = new LinkedHashSet<>();
-    BitSet text = quoted(sourceCode);
     Matcher m = projectCmdStmtPattern.matcher(sourceCode);
     while (m.find()) {
       if (text.get(m.start(1))) continue;  // a continuation line of MSGDTA('... +' that starts with the command's name
@@ -1764,7 +1873,7 @@ public class DependencyAwareness {
 
   /* String literals emptied: their words are text, not table names */
   private static String withoutStrings(String sql) {
-    return sql.replaceAll("'(?:[^']|'')*'", "''");
+    return sql.indexOf('\'') < 0 ? sql : SQL_STRING_LITERAL.matcher(sql).replaceAll("''");
   }
 
   /* Free EXEC SQL ... ; and fixed C/EXEC SQL ... C/END-EXEC */
@@ -1827,7 +1936,7 @@ public class DependencyAwareness {
       if (rawName.isEmpty()) continue;
 
       // Strip library if qualified (handles MYLIB/MYFILE or rare MYLIB.MYFILE)
-      String fileName = rawName.replaceAll("^.*[\\/.]", "");
+      String fileName = stripSchemaOrLib(rawName);
       if (fileName.isEmpty()) continue;
       depFileNames.add(fileName);
     }
@@ -1836,61 +1945,59 @@ public class DependencyAwareness {
   }
 
   /* 3. Embedded SQL table references: only inside the SQL statements (RUNSQLSTM: the whole source) */
-  private void getEmbeddedSqlDependencies(TargetKey target, String sourceCode, List<String> logs){
-    Set<String> depFileNames = new HashSet<>();
+  private void getEmbeddedSqlDependencies(TargetKey target, String sourceCode, List<String> logs) {
     String sql = sqlForTables(target.getCompilationCommand() == CompCmd.RUNSQLSTM ? sourceCode : embeddedSql(sourceCode));
-    Set<String> ctes = sqlCteNames(sql);
+    getEmbeddedSqlDependencies(target, sql, sqlCteNames(sql), logs);
+  }
+
+  private void getEmbeddedSqlDependencies(TargetKey target, String sql, Set<String> ctes, List<String> logs) {
+    Set<String> depFileNames = new HashSet<>();
 
     Matcher sqlMatcher = SQL_TABLE.matcher(sql);
     while (sqlMatcher.find()) {
-      String rawName = sqlMatcher.group(2).trim().toUpperCase();
-      rawName = rawName.replaceAll("^[\"']|[\"']$", "");
+      String rawName = stripOuterQuotes(sqlMatcher.group(2).trim().toUpperCase());
       if (rawName.isEmpty()) continue;
 
-      String tableName = rawName.replaceAll("^.*[\\/.]", "");
-      if (tableName.isEmpty() || !tableName.matches("[A-Z$#@][A-Z0-9$#@_]{0,9}")) continue;
+      String tableName = stripSchemaOrLib(rawName);
+      if (tableName.isEmpty() || !SQL_IDENT_10.matcher(tableName).matches()) continue;
       if ((ctes.contains(tableName) && tableName.equals(rawName)) || SQL_NOT_TABLES.contains(tableName)) continue;  // MYLIB.X is a table
       depFileNames.add(tableName);
-
     }
 
     addFileDependencies(target, depFileNames, logs);
   }
 
-  private void getSqlDdlTableDependencies(TargetKey target, String sourceCode, List<String> logs) {
+  private void getSqlDdlTableDependencies(TargetKey target, String sql, Set<String> ctes, List<String> logs) {
     Set<String> tableNames = new HashSet<>();
     Set<String> qualified = new HashSet<>();  // named LIB.X somewhere: a table, even with a CTE X
-    sourceCode = sqlForTables(sourceCode);
 
-    Matcher fromMatcher = SQL_FROM_JOIN_PATTERN.matcher(sourceCode);
+    Matcher fromMatcher = SQL_FROM_JOIN_PATTERN.matcher(sql);
     while (fromMatcher.find()) {
-      String rawTable = fromMatcher.group(2).trim().toUpperCase();
-      rawTable = rawTable.replaceAll("^[\"']|[\"']$", "");  // Strip quotes
-      String tableName = rawTable.replaceAll("^.*[\\/.]", "");  // Strip schema/lib
-      if (!tableName.isEmpty() && tableName.matches("[A-Z0-9$#@_]{1,10}")) {
-          tableNames.add(tableName);
-          if (!tableName.equals(rawTable)) qualified.add(tableName);
+      String rawTable = stripOuterQuotes(fromMatcher.group(2).trim().toUpperCase());
+      String tableName = stripSchemaOrLib(rawTable);
+      if (!tableName.isEmpty() && IDENT_10.matcher(tableName).matches()) {
+        tableNames.add(tableName);
+        if (!tableName.equals(rawTable)) qualified.add(tableName);
       }
 
       // Chain comma-separated tables from current position
       int pos = fromMatcher.end();
-      Matcher commaMatcher = SQL_COMMA_TABLE_PATTERN.matcher(sourceCode);
-      commaMatcher.region(pos, sourceCode.length());
+      Matcher commaMatcher = SQL_COMMA_TABLE_PATTERN.matcher(sql);
+      commaMatcher.region(pos, sql.length());
       while (commaMatcher.lookingAt()) {  // only a list right after FROM t [alias], not every ", x" further on
-        String rawCommaTable = commaMatcher.group(1).trim().toUpperCase();
-        rawCommaTable = rawCommaTable.replaceAll("^[\"']|[\"']$", "");
-        String commaTableName = rawCommaTable.replaceAll("^.*[\\/.]", "");
-        if (!commaTableName.isEmpty() && commaTableName.matches("[A-Z0-9$#@_]{1,10}")) {
-            tableNames.add(commaTableName);
-            if (!commaTableName.equals(rawCommaTable)) qualified.add(commaTableName);
+        String rawCommaTable = stripOuterQuotes(commaMatcher.group(1).trim().toUpperCase());
+        String commaTableName = stripSchemaOrLib(rawCommaTable);
+        if (!commaTableName.isEmpty() && IDENT_10.matcher(commaTableName).matches()) {
+          tableNames.add(commaTableName);
+          if (!commaTableName.equals(rawCommaTable)) qualified.add(commaTableName);
         }
         pos = commaMatcher.end();
-        commaMatcher.region(pos, sourceCode.length());
+        commaMatcher.region(pos, sql.length());
       }
     }
 
     tableNames.removeAll(SQL_NOT_TABLES);
-    for (String cte : sqlCteNames(sourceCode)) if (!qualified.contains(cte)) tableNames.remove(cte);
+    for (String cte : ctes) if (!qualified.contains(cte)) tableNames.remove(cte);
     // Add as file deps
     for (String tableName : tableNames) {
       TargetKey tableKey = keyLookup.getOrDefault(tableName + "." + ParamCmd.FILE.name(), null);

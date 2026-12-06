@@ -20,7 +20,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 
 /*
  * What MasterCompiler already does, by need (capabilities.yaml): the capabilities tool's answers, the MCP
@@ -71,7 +70,20 @@ final class Capabilities {
       + "my i we want way be by from as into how can do does this that there what which when it's me use using get make "
       + "un una el la los las de del en con por para y o que como mi quiero hacer se al lo es").split(" ")));
 
+  private static final java.util.regex.Pattern COMBINING_MARKS = java.util.regex.Pattern.compile("\\p{M}");
+  private static final java.util.regex.Pattern NON_WORD = java.util.regex.Pattern.compile("[^a-z0-9*]+");
+
+  private static final class ToolWordsCache {
+    final JsonNode tools;
+    final Map<String, Set<String>> words;
+    ToolWordsCache(JsonNode tools, Map<String, Set<String>> words) {
+      this.tools = tools;
+      this.words = words;
+    }
+  }
+
   private static volatile Capabilities loaded;
+  private volatile ToolWordsCache toolWordsCache;
 
   final List<Area> areas;
   private final Map<String, Entry> byId = new HashMap<String, Entry>();
@@ -105,21 +117,28 @@ final class Capabilities {
 
   /* The catalog in the jar, read once */
   static Capabilities load() {
-    if (loaded == null) {
-      try (InputStream in = Capabilities.class.getResourceAsStream("/capabilities.yaml")) {
-        loaded = new Capabilities(new ObjectMapper(new YAMLFactory()).readValue(in, Catalog.class).areas);
-      } catch (IOException e) {
-        throw new UncheckedIOException("capabilities.yaml is not readable", e);
+    Capabilities c = loaded;
+    if (c == null) {
+      synchronized (Capabilities.class) {
+        c = loaded;
+        if (c == null) {
+          try (InputStream in = Capabilities.class.getResourceAsStream("/capabilities.yaml")) {
+            c = new Capabilities(Mappers.yaml().readValue(in, Catalog.class).areas);
+            loaded = c;
+          } catch (IOException e) {
+            throw new UncheckedIOException("capabilities.yaml is not readable", e);
+          }
+        }
       }
     }
-    return loaded;
+    return c;
   }
 
   /* A text's words, accents off, lower case, cut to a stem: plurals and verb forms meet */
   static Set<String> words(String text) {
     Set<String> words = new LinkedHashSet<String>();
-    String plain = Normalizer.normalize(text, Normalizer.Form.NFD).replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT);
-    for (String word : plain.split("[^a-z0-9*]+")) {
+    String plain = COMBINING_MARKS.matcher(Normalizer.normalize(text, Normalizer.Form.NFD)).replaceAll("").toLowerCase(Locale.ROOT);
+    for (String word : NON_WORD.split(plain)) {
       if (word.length() < 2 || STOP.contains(word)) continue;
       if (word.length() > 3 && word.endsWith("s")) word = word.substring(0, word.length() - 1);
       words.add(word.length() > 5 ? word.substring(0, 5) : word);
@@ -127,8 +146,12 @@ final class Capabilities {
     return words;
   }
 
-  /* Each tool's words: its name, description and its arguments' names and descriptions */
-  private static Map<String, Set<String>> toolWords(JsonNode tools) {
+  /* Each tool's words: its name, description and its arguments' names and descriptions (cached atomically by tools instance) */
+  private Map<String, Set<String>> toolWords(JsonNode tools) {
+    ToolWordsCache cached = this.toolWordsCache;
+    if (tools != null && cached != null && cached.tools == tools) {
+      return cached.words;
+    }
     Map<String, Set<String>> words = new HashMap<String, Set<String>>();
     for (JsonNode tool : tools) {
       StringBuilder text = new StringBuilder(tool.path("name").asText()).append(' ').append(tool.path("description").asText());
@@ -136,21 +159,33 @@ final class Capabilities {
           text.append(' ').append(p.getKey()).append(' ').append(p.getValue().path("description").asText()));
       words.put(tool.path("name").asText(), words(text.toString()));
     }
+    if (tools != null) {
+      this.toolWordsCache = new ToolWordsCache(tools, words);
+    }
     return words;
   }
 
   /*
    * How well an entry answers a need: 3 a word of its needs, 2 of its names, 1 of its tool's description; and 2 more
    * for each word of the need that one of its needs also has beyond the first (words asked together beat words
-   * found apart), and 3 more when the need is one of its needs as written. weigh: a common word of the needs (library)
-   * counts 1, to rank; unweighed, whether it is a match at all
+   * found apart), and 3 more when the need is one of its needs as written.
+   * Computes unweighed (match check) and weighed (ranking: common words count 1) scores in one pass.
    */
-  private int score(Entry e, Set<String> need, Map<String, Set<String>> toolWords, boolean weigh) {
+  private int scoreIfMatching(Entry e, Set<String> need, Map<String, Set<String>> toolWords) {
     Set<String> described = e.tool == null || !toolWords.containsKey(e.tool) ? Collections.<String>emptySet() : toolWords.get(e.tool);
-    int score = 0;
+    int unweighed = 0;
+    int weighed = 0;
     for (String word : need) {
-      int own = weigh && common.contains(word) ? 1 : 3;
-      score += e.needWords.contains(word) ? own : e.nameWords.contains(word) ? 2 : described.contains(word) ? 1 : 0;
+      if (e.needWords.contains(word)) {
+        unweighed += 3;
+        weighed += common.contains(word) ? 1 : 3;
+      } else if (e.nameWords.contains(word)) {
+        unweighed += 2;
+        weighed += 2;
+      } else if (described.contains(word)) {
+        unweighed += 1;
+        weighed += 1;
+      }
     }
     int together = 0;
     boolean asWritten = false;
@@ -160,7 +195,8 @@ final class Capabilities {
       together = Math.max(together, shared);
       asWritten |= shared == need.size() && shared == phrase.size();
     }
-    return score + 2 * Math.max(0, together - 1) + (asWritten ? 3 : 0);
+    int bonus = 2 * Math.max(0, together - 1) + (asWritten ? 3 : 0);
+    return (unweighed + bonus) < MIN_SCORE ? -1 : (weighed + bonus);
   }
 
   /*
@@ -223,8 +259,9 @@ final class Capabilities {
     Map<Entry, Integer> scores = new HashMap<Entry, Integer>();  // weighed: the ranking
     for (Area area : areas) {
       for (Entry e : area.entries) {
-        if (score(e, words, toolWords, false) < MIN_SCORE) continue;  // no match, however common its words
-        scores.put(e, score(e, words, toolWords, true));
+        int s = scoreIfMatching(e, words, toolWords);
+        if (s < 0) continue;  // no match, however common its words
+        scores.put(e, s);
         ranked.add(e);
       }
     }

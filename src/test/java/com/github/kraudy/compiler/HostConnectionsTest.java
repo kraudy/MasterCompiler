@@ -176,6 +176,26 @@ class HostConnectionsTest {
     assertEquals("CHGLIBL LIBL(*NONE) CURLIB(*CRTDFT)", chglibl());
   }
 
+  @Test
+  void connectionCountIsKeptInTheTallyFile(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) throws Exception {
+    java.nio.file.Path tally = tempDir.resolve("mcp-test.opens");
+    HostConnections connections = new HostConnections(HostConnections.Mode.SINGLE);
+    connections.tallyTo(tally.toString());
+    assertEquals("0", new String(java.nio.file.Files.readAllBytes(tally), java.nio.charset.StandardCharsets.US_ASCII));
+    connections.opened(HostConnections.Purpose.BUILD, "1/QUSER/QZDASOINIT", "first call");
+    connections.opened(HostConnections.Purpose.MONITOR, null, "stopping a command");
+    assertEquals("2", new String(java.nio.file.Files.readAllBytes(tally), java.nio.charset.StandardCharsets.US_ASCII));
+    assertFalse(java.nio.file.Files.exists(tempDir.resolve("mcp-test.opens.new")));
+  }
+
+  @Test
+  void noTallyFileWithoutTheProperty() {
+    HostConnections connections = new HostConnections(HostConnections.Mode.SHARED);
+    connections.tallyTo(null);
+    connections.opened(HostConnections.Purpose.BUILD, null, "first call");
+    assertEquals(1, connections.totalOpens());
+  }
+
   private static String chglibl() {
     try {
       return SqlTools.libraryListCommand(new FakeJdbc().connection());  // no rows: no current library, no user libraries

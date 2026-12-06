@@ -15,7 +15,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
  * reads, and how it writes one environment variable and one argument; text() only fills the rows in.
  */
 final class NextSteps {
-  private static final ObjectMapper JSON = new ObjectMapper();
+  private static final ObjectMapper JSON = Mappers.json();
   private static final boolean WINDOWS = File.separatorChar == '\\';
 
   /* One client: its line ({env} and {command} are filled in), and how an env variable and an argument are written */

@@ -594,8 +594,11 @@ public class MasterCompiler{
   private final Map<TargetKey, String> replacedMembers = new java.util.HashMap<TargetKey, String>();  // someone else's source member, copied over
   private static final java.util.regex.Pattern BNDDIR_KEYWORD =
       java.util.regex.Pattern.compile("\\bBNDDIR\\s*\\(([^)]*)\\)", java.util.regex.Pattern.CASE_INSENSITIVE);
+  private static final java.util.regex.Pattern SINGLE_QUOTED =
+      java.util.regex.Pattern.compile("'([^']+)'");
 
-  private static final List<String> WRITE_CHECKED = Arrays.asList("RPGLE", "SQLRPGLE", "RPG", "SQLRPG", "CBLLE", "SQLCBLLE");
+  private static final Set<String> WRITE_CHECKED = new HashSet<String>(
+      Arrays.asList("RPGLE", "SQLRPGLE", "RPG", "SQLRPG", "CBLLE", "SQLCBLLE"));
 
   /* RPG / COBOL sources: report the files they can change; fail when one resolves into a protectedLibs library */
   private void checkWrites(TargetKey key) throws Exception {
@@ -610,10 +613,10 @@ public class MasterCompiler{
     }
     if (!source.isFile()) return;
 
+    List<String> sourceLines = java.nio.file.Files.readAllLines(source.toPath(), java.nio.charset.StandardCharsets.UTF_8);
     List<String> writes = new ArrayList<String>();
     List<String> forbidden = new ArrayList<String>();
-    for (Map.Entry<String, java.util.TreeSet<String>> file : FileWrites.parse(
-        java.nio.file.Files.readAllLines(source.toPath(), java.nio.charset.StandardCharsets.UTF_8)).entrySet()) {
+    for (Map.Entry<String, java.util.TreeSet<String>> file : FileWrites.parse(sourceLines).entrySet()) {
       String name = file.getKey();
       String library = name.contains("/") ? name.substring(0, name.indexOf('/')) : libraryOf(name);
       String object = name.contains("/") ? name.substring(name.indexOf('/') + 1) : name;
@@ -637,15 +640,14 @@ public class MasterCompiler{
 
     /* Binding directories it binds with (ctl-opt / H-spec bnddir, the BNDDIR param) and where each resolves */
     java.util.LinkedHashSet<String> dirs = new java.util.LinkedHashSet<String>();
-    java.util.regex.Matcher block = BNDDIR_KEYWORD.matcher(String.join("\n",
-        java.nio.file.Files.readAllLines(source.toPath(), java.nio.charset.StandardCharsets.UTF_8)));
+    java.util.regex.Matcher block = BNDDIR_KEYWORD.matcher(String.join("\n", sourceLines));
     while (block.find()) {
-      java.util.regex.Matcher name = java.util.regex.Pattern.compile("'([^']+)'").matcher(block.group(1));
+      java.util.regex.Matcher name = SINGLE_QUOTED.matcher(block.group(1));
       while (name.find()) dirs.add(name.group(1).trim().toUpperCase());
     }
     String param = globalSpec.targets.get(key) != null ? globalSpec.targets.get(key).params.get(ParamCmd.BNDDIR) : null;
     if (param == null) param = globalSpec.defaults.get(ParamCmd.BNDDIR);
-    if (param != null) for (String d : param.trim().split("\\s+")) if (!d.startsWith("*")) dirs.add(d.toUpperCase());
+    if (param != null) for (String d : Utilities.WHITESPACE.split(param.trim())) if (!d.startsWith("*")) dirs.add(d.toUpperCase());
     List<String> resolved = new ArrayList<String>();
     for (String dir : dirs) {
       String lib = dir.contains("/") && !dir.startsWith("*") ? dir.substring(0, dir.indexOf('/')) : null;
@@ -781,9 +783,8 @@ public class MasterCompiler{
       /* The compile's messages are the target's joblog; the hooks' (a test run's runtime messages) are kept apart */
       List<BuildReport.JoblogMessage> hooks = new ArrayList<BuildReport.JoblogMessage>();
       if (compileStart != null) {
-        result.joblog = commandExec.getJoblogMessages(compileStart, compileEnd);
-        hooks.addAll(commandExec.getJoblogMessages(since, compileStart));
-        if (compileEnd != null) hooks.addAll(commandExec.getJoblogMessages(compileEnd, null));
+        result.joblog = new ArrayList<BuildReport.JoblogMessage>();
+        commandExec.collectTargetJoblog(since, compileStart, compileEnd, result.joblog, hooks);
       } else {
         hooks.addAll(commandExec.getJoblogMessages(since));
       }
@@ -893,12 +894,7 @@ public class MasterCompiler{
 
   /* Commands that report compile errors (EVFEVENT, or RUNSQLSTM's listing); CRTBNDDIR, CRTDTAARA, ... do not */
   private static boolean writesEventFile(TargetKey key) {
-    switch (key.getCompilationCommand()) {
-      case CRTBNDDIR: case CRTDTAARA: case CRTDTAQ: case CRTMSGF:
-        return false;
-      default:
-        return true;
-    }
+    return key.getCompilationCommand().writesEventFile;
   }
 
   /*
@@ -907,13 +903,12 @@ public class MasterCompiler{
    */
   static void quietLogs(boolean verbose) {
     if (verbose) return;
-    ch.qos.logback.classic.LoggerContext context = (ch.qos.logback.classic.LoggerContext) LoggerFactory.getILoggerFactory();
-    context.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME).setLevel(ch.qos.logback.classic.Level.WARN);
-    context.getLogger("com.github.kraudy.compiler").setLevel(ch.qos.logback.classic.Level.WARN);
-    context.getLogger(CommandExecutor.class).setLevel(ch.qos.logback.classic.Level.INFO);
+    McLogging.setLevel(org.slf4j.Logger.ROOT_LOGGER_NAME, org.slf4j.event.Level.WARN);
+    McLogging.setLevel("com.github.kraudy.compiler", org.slf4j.event.Level.WARN);
+    McLogging.setLevel(CommandExecutor.class, org.slf4j.event.Level.INFO);
     /* SSH start-up stages, upload progress and stalls: the first thing to read when the server hangs */
-    context.getLogger(SshMcpProxy.class).setLevel(ch.qos.logback.classic.Level.INFO);
-    context.getLogger(SshTarget.class).setLevel(ch.qos.logback.classic.Level.INFO);
+    McLogging.setLevel(SshMcpProxy.class, org.slf4j.event.Level.INFO);
+    McLogging.setLevel(SshTarget.class, org.slf4j.event.Level.INFO);
   }
 
   /*
@@ -1132,11 +1127,7 @@ public class MasterCompiler{
       java.io.File file = new java.io.File(globalSpec.getBaseDirectory(), name);
       if (!file.isFile()) continue;
       try {
-        java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
-        byte[] hash = digest.digest(java.nio.file.Files.readAllBytes(file.toPath()));
-        StringBuilder hex = new StringBuilder();
-        for (int i = 0; i < 6; i++) hex.append(String.format("%02x", hash[i]));
-        parts.add(name + " " + hex);
+        parts.add(name + " " + Utilities.sha256Hex(file).substring(0, 12));
       } catch (Exception ignored) { /* no fingerprint for it */ }
     }
     return parts.isEmpty() ? "scanned sources, no spec file" : String.join(", ", parts);
@@ -1190,6 +1181,35 @@ public class MasterCompiler{
     } catch (SQLException e){
       throw new CompilerException("Error retrieving current library", e);
     }
+  }
+
+  /* Shared Tobi / Scan / YAML spec loader used by both --generate-only and full builds */
+  private static BuildSpec loadSpec(ArgParser parser, AS400 system, Connection inspectConnection,
+      boolean inspectExisting, boolean alwaysWriteOutput) throws Exception {
+    BuildSpec spec;
+    String scanRootComment = null;
+    if (parser.hasTobi()) {
+      spec = new TobiConverter(parser.isVerbose()).convert(parser.getTobiRoot(), parser.getLibrary());
+      scanRootComment = parser.getTobiRoot();
+    } else if (parser.hasScan()) {
+      SpecGenerator generator = new SpecGenerator(
+          system, inspectExisting ? inspectConnection : null, parser.isDebug(), parser.isVerbose());
+      generator.setServiceProgramsFromExports(parser.isSrvpgmFromExports());
+      spec = generator.generate(parser.getScanRoot(), parser.getLibrary(), parser.getBaseFile());
+      scanRootComment = parser.getScanRoot();
+    } else {
+      spec = parser.getSpecFromYamlFile();
+      if (alwaysWriteOutput || parser.getOutputFile() != null) {
+        ObjectDescriptor descriptor = inspectExisting && inspectConnection != null
+            ? new ObjectDescriptor(inspectConnection, parser.isDebug(), parser.isVerbose()) : null;
+        SpecResolver.resolveAll(spec, descriptor);
+      }
+    }
+    if (alwaysWriteOutput || parser.getOutputFile() != null) {
+      SpecWriter.writeToFile(spec, parser.getOutputFile(), scanRootComment);
+      logger.info("Generated YAML: {}", parser.getOutputFile());
+    }
+    return spec;
   }
 
   public static void main(String... args ){
@@ -1293,7 +1313,7 @@ public class MasterCompiler{
   }
 
   static Code4iConfig code4i(ArgParser parser) throws Exception {
-    return parser.isCode4i() ? Code4iConfig.load(parser.getConnection()) : null;
+    return parser.code4iConfig();
   }
 
   /* CHGLIBL / CHGCURLIB for the build job: --libl / --curlib, else the Code for IBM i connection's */
@@ -1525,59 +1545,15 @@ public class MasterCompiler{
           }
         }
 
-        BuildSpec generated;
-        String scanRootComment = null;
-        if (parser.hasTobi()) {
-          generated = new TobiConverter(parser.isVerbose()).convert(parser.getTobiRoot(), parser.getLibrary());
-          scanRootComment = parser.getTobiRoot();
-        } else if (parser.hasScan()) {
-          SpecGenerator generator = new SpecGenerator(
-              system, connection, parser.isDebug(), parser.isVerbose());
-          generator.setServiceProgramsFromExports(parser.isSrvpgmFromExports());
-          generated = generator.generate(
-              parser.getScanRoot(), parser.getLibrary(), parser.getBaseFile());
-          scanRootComment = parser.getScanRoot();
-        } else {
-          generated = parser.getSpecFromYamlFile();
-          ObjectDescriptor descriptor = connection == null
-              ? null
-              : new ObjectDescriptor(connection, parser.isDebug(), parser.isVerbose());
-          SpecResolver.resolveAll(generated, descriptor);
-        }
-        SpecWriter.writeToFile(generated, parser.getOutputFile(), scanRootComment);
-        logger.info("Generated YAML: {}", parser.getOutputFile());
+        loadSpec(parser, system, connection, true, true);
         return exitCode;
       }
 
       system = counted(signOn(parser), connections);
       connection = buildConnection(system, connections);
 
-      BuildSpec spec;
-      if (parser.hasTobi()) {
-        spec = new TobiConverter(parser.isVerbose()).convert(parser.getTobiRoot(), parser.getLibrary());
-        if (parser.getOutputFile() != null) {
-          SpecWriter.writeToFile(spec, parser.getOutputFile(), parser.getTobiRoot());
-          logger.info("Generated YAML: {}", parser.getOutputFile());
-        }
-      } else if (parser.hasScan()) {
-        /* no object inspection: a build uses the sources and MC's defaults, not the existing objects */
-        SpecGenerator generator = new SpecGenerator(
-            system, null, parser.isDebug(), parser.isVerbose());
-        generator.setServiceProgramsFromExports(parser.isSrvpgmFromExports());
-        spec = generator.generate(
-            parser.getScanRoot(), parser.getLibrary(), parser.getBaseFile());
-        if (parser.getOutputFile() != null) {
-          SpecWriter.writeToFile(spec, parser.getOutputFile(), parser.getScanRoot());
-          logger.info("Generated YAML: {}", parser.getOutputFile());
-        }
-      } else {
-        spec = parser.getSpecFromYamlFile();
-        if (parser.getOutputFile() != null) {
-          SpecResolver.resolveAll(spec, null);  // the build must not take params from existing objects
-          SpecWriter.writeToFile(spec, parser.getOutputFile(), null);
-          logger.info("Generated YAML: {}", parser.getOutputFile());
-        }
-      }
+      /* no object inspection: a build uses the sources and MC's defaults, not the existing objects */
+      BuildSpec spec = loadSpec(parser, system, null, false, false);
 
       /* --remote runs this on the IBM i: a spec written on the PC names the PC's project folder in CHGCURDIR */
       if (parser.getLocalProject() != null && spec.getBaseDirectory() != null) {

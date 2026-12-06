@@ -185,17 +185,48 @@ class ScreenCommandTest {
   }
 
   @Test
-  void protectedLibsReadsBaseOverlayWithoutSources(@TempDir Path dir) throws Exception {
-    Path base = dir.resolve("mc-base.yaml");
-    Files.write(base, "protectedLibs: [PRODLIB]\nbefore:\n  - Cmd: ADDLIBLE LIB(DEVLIB)\n".getBytes(StandardCharsets.UTF_8));
-    assertEquals(Collections.singletonList("PRODLIB"), ProtectedLibs.read(ProtectedLibs.file(dir.toFile(), null)));
-    BuildSpec overlay = Utilities.deserializeOverlay(base.toString());
-    assertEquals(Collections.singletonList("PRODLIB"), overlay.protectedLibs);
-    assertEquals(1, overlay.before.size());
+  void programsAndServiceProgramsAJobKeepsActivatedAreNamed() throws Exception {
+    com.fasterxml.jackson.databind.JsonNode targets = TestFakes.json("[{'target':'ROBKRAUDY1.BTIR.PGM.RPGLE','status':'built'},"
+        + "{'target':'ROBKRAUDY1.SRV_BASE36.SRVPGM.BND','status':'failed','failedAt':'tests'},"
+        + "{'target':'ROBKRAUDY1.SRV_BASE36.MODULE.RPGLE','status':'built'},"
+        + "{'target':'ROBKRAUDY1.BTID.DSPF.DDS','status':'built'},"
+        + "{'target':'ROBKRAUDY1.LOADCUSTR.PGM.SQLRPGLE','status':'failed','failedAt':'compile'},"
+        + "{'target':'ROBKRAUDY1.MTNCUSTR.PGM.SQLRPGLE','status':'skipped'}]");
+    assertEquals(java.util.Arrays.asList("BTIR *PGM", "SRV_BASE36 *SRVPGM"), ScreenTools.replacedObjects(targets));
+    String hint = ScreenTools.sessionHint(java.util.Arrays.asList("BTIR *PGM"));
+    assertTrue(hint.startsWith("BTIR *PGM rebuilt while this 5250 session was open"), hint);
+    assertTrue(hint.contains("screen_close") && hint.contains("RCLACTGRP"), hint);
+    assertNull(ScreenTools.sessionHint(Collections.<String>emptyList()));
+    assertTrue(ScreenTools.built(targets).isEmpty());
+  }
 
-    Path broken = dir.resolve("broken-base.yaml");
-    Files.write(broken, "protectedLibs: [PRODLIB]\nbefore:\n  - NOT_A_COMMAND\n".getBytes(StandardCharsets.UTF_8));
-    assertThrows(RuntimeException.class, () -> Utilities.deserializeOverlay(broken.toString()));
+  @Test
+  void commandLineIsTheFieldAfterTheArrow() {
+    java.util.List<String> lines = new java.util.ArrayList<String>();
+    for (int r = 0; r < 24; r++) lines.add(String.format("%-80s", ""));
+    lines.set(2, String.format("%-80s", " Select one of the following:"));
+    lines.set(19, String.format("%-80s", " ===>"));
+    Screen5250.Field option = screenField(2 * 80 + 40, 2);
+    Screen5250.Field command = screenField(19 * 80 + 7, 153);
+    assertSame(command, ScreenTools.commandLine(lines, java.util.Arrays.asList(option, command), 80));
+    assertNull(ScreenTools.commandLine(lines, java.util.Arrays.asList(option), 80), "no ===> row: no command line");
+  }
+
+  private static Screen5250.Field screenField(int start, int length) {
+    Screen5250.Field f = new Screen5250.Field();
+    f.start = start;
+    f.length = length;
+    return f;
+  }
+
+  @Test
+  void theSignOnDisplayNamesTheJob() {
+    assertEquals("QPADEV000B", ScreenTools.device(java.util.Arrays.asList("01 Welcome", "02    Server name . . . :   PUB400",
+        "04                      Display name. . . :   QPADEV000B")));
+    assertEquals("QPADEV0012", ScreenTools.device(java.util.Arrays.asList("", "                Display . . . . . . . . :   QPADEV0012")));
+    assertNull(ScreenTools.device(Collections.singletonList("Display Messages")));
+    String sql = ScreenTools.jobSql("QPADEV000B", "ROBKRAUDY");
+    assertTrue(sql.contains("'%/ROBKRAUDY/QPADEV000B'") && sql.contains("MCOK"), sql);
   }
 
   @Test

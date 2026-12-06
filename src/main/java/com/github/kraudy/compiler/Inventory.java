@@ -25,7 +25,6 @@ import java.util.Set;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
@@ -58,7 +57,7 @@ final class Inventory {
     ROW_COLUMNS.add(LIST);
     Collections.addAll(ROW_COLUMNS, COLUMNS);
   }
-  private static final ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+  private static final ObjectMapper mapper = Mappers.prettyJson();
 
   /* object type -> the command that deletes it (%s: LIB/NAME); a type without one is listed, not deleted */
   static final Map<String, String> DELETE = new HashMap<String, String>();

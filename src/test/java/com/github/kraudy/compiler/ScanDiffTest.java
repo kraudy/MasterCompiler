@@ -209,40 +209,14 @@ public class ScanDiffTest {
   }
 
   private static Path cloneRepo(String url) throws Exception {
-    Path dir = Files.createTempDirectory("mc-scan-diff-");
-    Process clone = new ProcessBuilder("git", "clone", "--depth", "1", url, dir.toString())
-        .inheritIO()
-        .start();
-    assertEquals(0, clone.waitFor(), "git clone failed: " + url);
-    return dir;
+    return PinnedRepo.cloneShallow("mc-scan-diff-", url);
   }
 
   private static boolean gitAvailable() {
-    try {
-      return new ProcessBuilder("git", "--version").start().waitFor() == 0;
-    } catch (Exception e) {
-      return false;
-    }
+    return PinnedRepo.gitAvailable();
   }
 
   private static void deleteRecursively(Path dir) {
-    if (dir == null || !Files.exists(dir)) return;
-    try {
-      Files.walkFileTree(dir, new SimpleFileVisitor<Path>() {
-        @Override
-        public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-          file.toFile().setWritable(true);  // git objects are read-only (Windows)
-          Files.deleteIfExists(file);
-          return FileVisitResult.CONTINUE;
-        }
-
-        @Override
-        public FileVisitResult postVisitDirectory(Path d, IOException exc) throws IOException {
-          Files.deleteIfExists(d);
-          return FileVisitResult.CONTINUE;
-        }
-      });
-    } catch (IOException ignored) {
-    }
+    PinnedRepo.delete(dir);
   }
 }

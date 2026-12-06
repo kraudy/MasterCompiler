@@ -46,7 +46,7 @@ final class SqlQuery {
       return 1;
     }
     if (parser.getJsonReport() != null) {
-      new ObjectMapper().writerWithDefaultPrettyPrinter().writeValue(Stdio.open(parser.getJsonReport()), result);
+      Mappers.json().writerWithDefaultPrettyPrinter().writeValue(Stdio.open(parser.getJsonReport()), result);
     }
     System.out.println(format(result));
     return 0;

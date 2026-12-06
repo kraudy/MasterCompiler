@@ -74,7 +74,7 @@ final class RowCopier {
   /* Preview (writer null) or insert the fetched rows into target; deleteWhere clears matching rows there first */
   static ObjectNode copy(JsonNode rows, String fromConnection, String target, String deleteWhere, Connection reader,
       Connection writer) throws Exception {
-    ObjectNode entry = new ObjectMapper().createObjectNode();
+    ObjectNode entry = Mappers.json().createObjectNode();
     entry.put("fromConnection", fromConnection);
     entry.put("readThere", rows.path("statement").asText());
     entry.put("target", target);

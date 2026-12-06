@@ -102,7 +102,7 @@ final class ProgramCaller {
 
   static ObjectNode call(AS400 system, String library, String program, JsonNode parameters, List<String> libraryList,
       String currentLibrary, Around around) throws Exception {
-    ObjectMapper mapper = new ObjectMapper();
+    ObjectMapper mapper = Mappers.json();
     AS400DataType[] types = new AS400DataType[parameters.size()];
     ProgramParameter[] params = new ProgramParameter[parameters.size()];
     for (int i = 0; i < parameters.size(); i++) {

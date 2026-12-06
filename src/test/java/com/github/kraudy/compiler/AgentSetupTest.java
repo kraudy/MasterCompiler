@@ -10,28 +10,29 @@ import java.util.HashSet;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /* First-run setup for an agent: --mcp with no project yet, open_project, skills folders, next steps, impact names */
 public class AgentSetupTest {
 
   @Test
-  void workingProjectIsARepositoryNeverHome() throws Exception {
-    Path repo = Files.createTempDirectory("repo");
+  void workingProjectIsARepositoryNeverHome(@TempDir Path tmp) throws Exception {
+    Path repo = Files.createDirectories(tmp.resolve("repo"));
     Files.createDirectories(repo.resolve(".git"));
     File sub = Files.createDirectories(repo.resolve("qrpglesrc")).toFile();
     File root = repo.toFile().getCanonicalFile();
     assertEquals(root, ArgParser.workingProject(sub, "/nowhere"));        // a client started in a subfolder
     assertNull(ArgParser.workingProject(root, root.getPath()));           // the home folder, even as a repository
-    Path plain = Files.createTempDirectory("plain");
+    Path plain = Files.createDirectories(tmp.resolve("plain"));
     assertNull(ArgParser.workingProject(plain.toFile(), "/nowhere"));     // no build.yaml, Rules.mk or .git
     Files.write(plain.resolve("build.yaml"), "targets: {}\n".getBytes());
     assertEquals(plain.toFile().getCanonicalFile(), ArgParser.workingProject(plain.toFile(), "/nowhere"));
   }
 
   @Test
-  void openProjectSwitchesAndKeepsTheLastOneOnError() throws Exception {
-    Path first = Files.createTempDirectory("first");
-    Path second = Files.createTempDirectory("second");
+  void openProjectSwitchesAndKeepsTheLastOneOnError(@TempDir Path tmp) throws Exception {
+    Path first = Files.createDirectories(tmp.resolve("first"));
+    Path second = Files.createDirectories(tmp.resolve("second"));
     Files.write(second.resolve("build.yaml"), "targets: {}\n".getBytes());
     ArgParser parser = new ArgParser(new String[] { "--mcp", "--ssh", "--project", first.toString() });
     parser.validate();
@@ -54,8 +55,7 @@ public class AgentSetupTest {
   }
 
   @Test
-  void anUnwritableSkillsFolderSaysWhereElse() throws Exception {
-    Path home = Files.createTempDirectory("home");
+  void anUnwritableSkillsFolderSaysWhereElse(@TempDir Path home) throws Exception {
     Files.createDirectories(home.resolve(".claude"));
     Files.write(home.resolve(".claude/skills"), new byte[0]);  // a file where the folder should be
     VscodeSetup.SkillsFolderException e = assertThrows(VscodeSetup.SkillsFolderException.class,
@@ -132,5 +132,12 @@ public class AgentSetupTest {
     back.warnings = Arrays.asList("two sources build A");
     back.dropShownWarnings(shown);
     assertEquals(Arrays.asList("two sources build A"), back.warnings);
+  }
+
+  @Test
+  void doctorAndNextStepsSayWhereTheLibraryListGoes() {
+    assertTrue(NextSteps.text(null).contains(NextSteps.LIBRARY_LIST));
+    assertTrue(NextSteps.LIBRARY_LIST.contains("screen_open"));
+    assertTrue(NextSteps.LIBRARY_LIST.contains("libraryListCommand"));
   }
 }

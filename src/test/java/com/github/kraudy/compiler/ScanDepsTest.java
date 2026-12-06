@@ -334,21 +334,7 @@ public class ScanDepsTest {
   }
 
   private static Path cloneRepo(String url) throws Exception {
-    assumeTrue(gitAvailable(), "git is not on PATH");
-    Path dir = Files.createTempDirectory("mc-scan-deps-");
-    Process clone = new ProcessBuilder("git", "clone", "--depth", "1", url, dir.toString())
-        .inheritIO()
-        .start();
-    assertEquals(0, clone.waitFor(), "git clone failed: " + url);
-    return dir;
-  }
-
-  private static boolean gitAvailable() {
-    try {
-      return new ProcessBuilder("git", "--version").start().waitFor() == 0;
-    } catch (Exception e) {
-      return false;
-    }
+    return PinnedRepo.cloneShallow("mc-scan-deps-", url);
   }
 
   private static boolean hasChild(TargetKey parent, TargetKey child) {
@@ -363,24 +349,6 @@ public class ScanDepsTest {
   }
 
   private static void deleteRecursively(Path root) {
-    if (root == null || !Files.exists(root)) return;
-    try {
-      Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
-        @Override
-        public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-          file.toFile().setWritable(true);  // git objects are read-only (Windows)
-          Files.deleteIfExists(file);
-          return FileVisitResult.CONTINUE;
-        }
-
-        @Override
-        public FileVisitResult postVisitDirectory(Path dir, IOException exc) throws IOException {
-          Files.deleteIfExists(dir);
-          return FileVisitResult.CONTINUE;
-        }
-      });
-    } catch (IOException ignored) {
-      /* best-effort cleanup */
-    }
+    PinnedRepo.delete(root);
   }
 }

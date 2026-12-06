@@ -9,6 +9,7 @@ import java.util.Arrays;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /* --install-skills: Copilot stays the default; --agent adds the terminal agents' folders */
 public class InstallSkillsAgentTest {
@@ -62,8 +63,7 @@ public class InstallSkillsAgentTest {
 
   /* --setup-vscode in a subfolder of a repository: .git is found upwards; only real ignore lines for .mc/ count */
   @Test
-  void gitRootIsFoundFromASubfolder() throws Exception {
-    Path repo = Files.createTempDirectory("repo");
+  void gitRootIsFoundFromASubfolder(@TempDir Path repo) throws Exception {
     Files.createDirectories(repo.resolve(".git"));
     File sub = Files.createDirectories(repo.resolve("app/src")).toFile();
     assertEquals(repo.toFile().getAbsoluteFile(), VscodeSetup.gitRoot(sub));
@@ -84,8 +84,7 @@ public class InstallSkillsAgentTest {
   }
 
   @Test
-  void installCopiesAllSkillsIncludingTheNewOne() throws Exception {
-    Path dir = Files.createTempDirectory("skills");
+  void installCopiesAllSkillsIncludingTheNewOne(@TempDir Path dir) throws Exception {
     assertEquals(VscodeSetup.SKILLS.size(), VscodeSetup.installSkills(dir.toFile()));
     assertTrue(new File(dir.toFile(), "mastercompiler-setup/SKILL.md").isFile());
     assertTrue(new File(dir.toFile(), "mastercompiler-vscode/SKILL.md").isFile());

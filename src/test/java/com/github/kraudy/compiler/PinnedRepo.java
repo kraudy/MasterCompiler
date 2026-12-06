@@ -76,7 +76,17 @@ final class PinnedRepo {
     assertEquals(0, p.waitFor(), "failed: " + String.join(" ", command));
   }
 
-  private static boolean gitAvailable() {
+  static Path cloneShallow(String prefix, String url) throws Exception {
+    assumeTrue(gitAvailable(), "git is not on PATH");
+    Path dir = Files.createTempDirectory(prefix);
+    Process clone = new ProcessBuilder("git", "clone", "--depth", "1", url, dir.toString())
+        .inheritIO()
+        .start();
+    assertEquals(0, clone.waitFor(), "git clone failed: " + url);
+    return dir;
+  }
+
+  static boolean gitAvailable() {
     try {
       return new ProcessBuilder("git", "--version").start().waitFor() == 0;
     } catch (Exception e) {

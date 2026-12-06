@@ -48,6 +48,9 @@ public class TargetKey {
   private final List<TargetKey> fathers = new ArrayList<>(); // List of fathers targets
   /** Resolved /copy|/include files that are not compile targets. */
   private final List<String> includeFiles = new ArrayList<>();
+  private String upperKey;
+  private int cachedHash;
+  private boolean curLib;
 
   public TargetKey(String key) {
     String[] parts = key.split("\\.");
@@ -93,20 +96,29 @@ public class TargetKey {
     this.ParamCmdSequence = new ParamMap();
 
     /* Set default compilation params */
+    refreshKeyCache();
     Utilities.SetDefaultParams(this);
+  }
+
+  private void refreshKeyCache() {
+    this.upperKey = (this.library + "." + this.objectName + "." + this.objectType.name() + "." + this.sourceType.name())
+        .toUpperCase(java.util.Locale.ROOT);
+    this.cachedHash = this.upperKey.hashCode();
+    this.curLib = ValCmd.CURLIB == ValCmd.tryParse(this.library);
   }
 
   public void setLibrary(String library){
     this.library = library;
+    refreshKeyCache();
   }
 
   //TODO: Refacto methods to be like this one. It will make the code cooler.
   public TargetKey setStreamSourceFile(String sourcePath){
     this.sourceStmf = sourcePath;
-    /* Try to set  SRCSTMF, if not valid just ignore*/
-    try {
-      put(ParamCmd.SRCSTMF, this.sourceStmf);  
-    } catch (Exception ignore) {}
+    /* Set SRCSTMF when the compilation command supports it */
+    if (Utilities.validateCommandParam(this.compilationCommand, ParamCmd.SRCSTMF)) {
+      put(ParamCmd.SRCSTMF, this.sourceStmf);
+    }
 
     return this;
   }
@@ -155,10 +167,7 @@ public class TargetKey {
 
   /* Using curlib as library? */
   public boolean isCurLib() {
-    try {
-      return (ValCmd.CURLIB == ValCmd.fromString(this.library));
-    } catch (Exception ignore) {}
-    return false;
+    return this.curLib;
   }
 
   public boolean isSql() {
@@ -170,16 +179,7 @@ public class TargetKey {
   }
 
   public boolean isFile() {
-    switch (this.objectType) {
-      case PF:
-      case LF:
-      case DSPF:
-      case PRTF:
-      case TABLE:
-      case VIEW:
-        return true;
-    }
-    return false;
+    return this.objectType.file;
   }
 
   public boolean isDtaara() {
@@ -238,12 +238,13 @@ public class TargetKey {
     }
 
     params.forEach((param, value) -> {
-      try {
-        put(param, value);
-      } catch (Exception ignore) {
+      if (!Utilities.validateCommandParam(this.compilationCommand, param)
+          || !Utilities.validateParamValue(this.compilationCommand, param, value)) {
         /* Invalid params are just ignored. This is useful because this map has not been previously validated */
         if (!KEPT_WHEN_REJECTED.contains(param)) logger.info("Rejected: Parameter " + param.name() + " not valid for command " + getCompilationCommandName());
+        return;
       }
+      this.ParamCmdSequence.put(param, value);
     });
 
     return this;
@@ -255,7 +256,6 @@ public class TargetKey {
 
   public String getCommandString(){
     ResolveConflicts();
-    getChangesSummary();
     return this.ParamCmdSequence.getCommandString(this.compilationCommand);
   }
 
@@ -375,41 +375,11 @@ public class TargetKey {
   }
 
   public String getObjectType() {
-    switch (this.objectType) {
-      case PF:
-      case LF:
-      case DSPF:
-      case PRTF:
-      case TABLE:
-      case VIEW:
-        return ParamCmd.FILE.toString();
-
-      case PROCEDURE:
-        return ObjectType.PGM.toString();
-
-      case SEQUENCE:
-        return ObjectType.DTAARA.toString();
-
-      default:
-        break;
-    }
-    return this.objectType.toParam();
+    return this.objectType.objectTypeValue;
   }
 
   public String getObjectTypeName() {
-    switch (this.objectType) {
-      case PF:
-      case LF:
-      case DSPF:
-      case PRTF:
-      case TABLE:
-      case VIEW:
-        return ParamCmd.FILE.name();
-    
-      default:
-        break;
-    }
-    return this.objectType.name();
+    return this.objectType.objectTypeName;
   }
 
   public Integer getChildsCount() {
@@ -485,16 +455,17 @@ public class TargetKey {
 
   public List<String> getModulesNameList() {
     if (getCompilationCommand() != CompCmd.CRTSRVPGM) throw new IllegalArgumentException("Method not valid for command " + getCompilationCommandName());
-  
+
     List<String> modList = new ArrayList<>();
 
     String modules = get(ParamCmd.MODULE);
     if (modules.isEmpty()) return modList;
 
-    for (String mod : modules.split("\\s+")) {
+    for (String mod : Utilities.WHITESPACE.split(modules)) {
       if (mod.isEmpty()) continue;
 
-      String modName = mod.replaceAll(".*/", "").trim(); // strip lib if present
+      int slash = mod.lastIndexOf('/');
+      String modName = (slash >= 0 ? mod.substring(slash + 1) : mod).trim(); // strip lib if present
       if (modName.isEmpty()) continue;
 
       modList.add(modName);
@@ -552,26 +523,13 @@ public class TargetKey {
   public boolean equals(Object obj) {
     if (this == obj) return true;
     if (obj == null || getClass() != obj.getClass()) return false;
-
-    // Allow comparison with String directly
-    if (obj instanceof String) {
-      String str = (String) obj;
-      /* Performs validation for map key. If false just ignore*/
-      if (this.asMapKey().equals(str)) return true;
-      return this.asString().toUpperCase().equals(str);
-    }
-
-    /* If the other object is not a TargetKey, return false */
-    if (!(obj instanceof TargetKey)) return false;
-
-    /* Key string comparison between two TargetKey objects */
-    TargetKey targetKey = (TargetKey) obj;
-    return this.asString().toUpperCase().equals(targetKey.asString().toUpperCase());
+    TargetKey other = (TargetKey) obj;
+    return this.upperKey.equals(other.upperKey);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(this.asString().toUpperCase());
+    return this.cachedHash;
   }
 
 }

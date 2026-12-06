@@ -20,7 +20,7 @@ final class BuildProgress {
   /* A run_command's progress: followed by its id as a build is (build_status, whats_running, cancel) */
   static final String COMMAND = "run_command";
 
-  private static final ObjectMapper mapper = new ObjectMapper();
+  private static final ObjectMapper mapper = Mappers.json();
 
   final String id;
   final String tool;  // null for a build; run_command

@@ -16,7 +16,6 @@ import org.slf4j.LoggerFactory;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.github.kraudy.compiler.CompilationPattern.ParamCmd;
 import com.github.kraudy.compiler.CompilationPattern.SysCmd;
@@ -38,7 +37,7 @@ public class Migrator {
   static final String MEMBER_REFUSAL = "Did not replace";
   /* Members this project's builds wrote, with their timestamps then: any other existing member is someone else's */
   static final String MEMBERS_FILE = ".mc/members.json";
-  private static final ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+  private static final ObjectMapper mapper = Mappers.prettyJson();
   private String replacedMember;
   private File project;            // where MEMBERS_FILE is kept; null: none, every existing member counts as foreign
   private Boolean replaceMembers;  // null: replace and warn (CLI); false: refuse (MCP); true: replace (MCP, user agreed)

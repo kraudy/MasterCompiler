@@ -34,7 +34,6 @@ import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -55,7 +54,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  */
 final class RpcChannel {
   private static final Logger logger = LoggerFactory.getLogger(RpcChannel.class);
-  private static final ObjectMapper mapper = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+  private static final ObjectMapper mapper = Mappers.strictJson();
   private static final AtomicLong ids = new AtomicLong();
   static final int MAX_MESSAGE = 64 << 20;
   static final String STRUCTURED_SINCE = "2025-06-18";  // the MCP version that has structuredContent
@@ -174,8 +173,9 @@ final class RpcChannel {
     }
     Path path = Paths.get(parser.getSocket()).toAbsolutePath();
     UnixSockets.Listener listener = UnixSockets.listen(path);  // refused: the socket there is someone else's, left alone
+    Thread shutdownHook = new Thread(listener::close);  // ended by a signal too
     try {
-      Runtime.getRuntime().addShutdownHook(new Thread(listener::close));  // ended by a signal too
+      Runtime.getRuntime().addShutdownHook(shutdownHook);
       ready(parser, stdout, System.err, path);
       while (true) {
         try (SocketChannel client = listener.channel.accept()) {
@@ -187,6 +187,7 @@ final class RpcChannel {
         }
       }
     } finally {
+      try { Runtime.getRuntime().removeShutdownHook(shutdownHook); } catch (IllegalStateException ignored) {}
       listener.close();
     }
   }
@@ -757,11 +758,13 @@ final class RpcChannel {
    * the channel's state). A client that is gone: written nowhere from then on.
    */
   private void send(JsonNode message) {
-    byte[] line = (message.toString() + "\n").getBytes(StandardCharsets.UTF_8);
     synchronized (writing) {
       if (closed) return;
       try {
-        out.write(line);
+        /* Stream UTF-8 JSON directly to 'out' (AUTO_CLOSE_TARGET is disabled on Mappers.strictJson()):
+           avoids allocating 3 full-message copies (String + String+"\n" + byte[]) on large responses */
+        mapper.writeValue(out, message);
+        out.write('\n');
         out.flush();
         if (out instanceof PrintStream && ((PrintStream) out).checkError()) throw new IOException("stdout is closed");
       } catch (IOException e) {
@@ -862,13 +865,20 @@ final class RpcChannel {
         }
         int end = position;
         while (end < limit && buffer[end] != '\n') end++;
+        boolean found = end < limit;
+        if (found && line == null && !tooLarge) {
+          /* Fast path: full line fits inside current buffer — one owned copy, no BAOS allocation */
+          int crEnd = (end > position && buffer[end - 1] == '\r') ? end - 1 : end;
+          byte[] bytes = Arrays.copyOfRange(buffer, position, crEnd);
+          position = end + 1;
+          return bytes;
+        }
         if (!tooLarge) {
           if (line == null) line = new ByteArrayOutputStream(Math.max(64, end - position));
           line.write(buffer, position, end - position);
           tooLarge = line.size() > MAX_MESSAGE;
           if (tooLarge) line.reset();
         }
-        boolean found = end < limit;
         position = found ? end + 1 : end;
         if (found) break;
       }

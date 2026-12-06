@@ -70,13 +70,50 @@ final class Screen5250 implements AutoCloseable {
     int adjust()      { return ffw2 & 0x07; }  // 5 right adjust zero fill, 6 blank fill, 7 mandatory fill
   }
 
+  private static final class CcsidTable {
+    final String[] toChar = new String[256];
+    final java.util.Map<Character, Byte> toByte = new java.util.HashMap<Character, Byte>();
+
+    CcsidTable(int ccsid) throws IOException {
+      CharConverter converter = new CharConverter(ccsid);
+      byte[] single = new byte[1];
+      for (int b = 0x40; b < 0xFF; b++) {
+        single[0] = (byte) b;
+        String c = converter.byteArrayToString(single);
+        toChar[b] = c.length() == 1 && !Character.isISOControl(c.charAt(0)) ? c : " ";
+        if (c.length() == 1 && !toByte.containsKey(c.charAt(0))) toByte.put(c.charAt(0), (byte) b);
+      }
+    }
+  }
+
+  private static final java.util.concurrent.ConcurrentHashMap<Integer, CcsidTable> CCSID_TABLES =
+      new java.util.concurrent.ConcurrentHashMap<Integer, CcsidTable>();
+
+  private static CcsidTable ccsidTable(int ccsid) throws IOException {
+    CcsidTable table = CCSID_TABLES.get(ccsid);
+    if (table != null) return table;
+    CcsidTable created = new CcsidTable(ccsid);
+    CcsidTable prev = CCSID_TABLES.putIfAbsent(ccsid, created);
+    return prev != null ? prev : created;
+  }
+
+  private static final java.util.concurrent.ScheduledExecutorService WATCH_SCHEDULER =
+      java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "mc-5250-watch");
+        t.setDaemon(true);
+        return t;
+      });
+
   private final Socket socket;
   private final InputStream in;
   private final OutputStream out;
-  private final String[] toChar = new String[256];
-  private final java.util.Map<Character, Byte> toByte = new java.util.HashMap<Character, Byte>();
+  private final String[] toChar;
+  private final java.util.Map<Character, Byte> toByte;
   private final Thread reader;
   private final Runnable onScreen;  // after each screen that waits for input: the watch file
+  private final java.util.concurrent.atomic.AtomicReference<java.util.concurrent.ScheduledFuture<?>> watchTask =
+      new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.ScheduledFuture<?>>();
+  private volatile boolean closing;
 
   private int rows = 24;
   private int cols = 80;
@@ -107,15 +144,12 @@ final class Screen5250 implements AutoCloseable {
 
   private Screen5250(Socket socket, int ccsid, Runnable onScreen) throws IOException {
     this.socket = socket;
-    this.in = socket.getInputStream();
+    this.in = new java.io.BufferedInputStream(socket.getInputStream(), 8192);
     this.out = socket.getOutputStream();
     this.onScreen = onScreen;
-    CharConverter converter = new CharConverter(ccsid);
-    for (int b = 0x40; b < 0xFF; b++) {
-      String c = converter.byteArrayToString(new byte[] { (byte) b });
-      toChar[b] = c.length() == 1 && !Character.isISOControl(c.charAt(0)) ? c : " ";
-      if (c.length() == 1 && !toByte.containsKey(c.charAt(0))) toByte.put(c.charAt(0), (byte) b);
-    }
+    CcsidTable table = ccsidTable(ccsid);
+    this.toChar = table.toChar;
+    this.toByte = table.toByte;
     reader = new Thread(this::readLoop, "mc-5250");
     reader.setDaemon(true);
   }
@@ -159,6 +193,9 @@ final class Screen5250 implements AutoCloseable {
 
   @Override
   public void close() {
+    closing = true;
+    java.util.concurrent.ScheduledFuture<?> pending = watchTask.getAndSet(null);
+    if (pending != null) pending.cancel(false);
     try {
       socket.close();
     } catch (IOException ignored) {}
@@ -240,6 +277,37 @@ final class Screen5250 implements AutoCloseable {
     List<String> lines;
     int cols;
     List<Field> fields;
+  }
+
+  /* Atomic view snapshot: lines, cursor, state, and input fields with their current values in one lock */
+  static final class Snapshot {
+    List<String> lines;
+    int cols;
+    int cursor;
+    String closedBy;
+    boolean inputError;
+    boolean waitingForInput;
+    List<Field> fields;
+    List<String> values;
+  }
+
+  synchronized Snapshot snapshot() {
+    Snapshot s = new Snapshot();
+    s.lines = lines();
+    s.cols = cols;
+    s.cursor = cursor;
+    s.closedBy = closedBy;
+    s.inputError = inputError;
+    s.waitingForInput = pendingRead != 0;
+    s.fields = new ArrayList<Field>(fields.size());
+    s.values = new ArrayList<String>(fields.size());
+    for (Field f : fields.values()) {
+      if (f.bypass()) continue;
+      Field copy = f.copy();
+      s.fields.add(copy);
+      s.values.add(copy.hidden() ? "" : value(copy));
+    }
+    return s;
   }
 
   synchronized Raw raw() {
@@ -387,8 +455,10 @@ final class Screen5250 implements AutoCloseable {
       long now = System.currentTimeMillis();
       if (pendingRead != 0 && now - lastChange >= 250) return true;
       if (now >= end) return false;
+      long remaining = end - now;
+      long waitMs = pendingRead == 0 ? remaining : Math.min(remaining, Math.max(1L, 250L - (now - lastChange)));
       try {
-        wait(Math.min(end - now, 100));
+        wait(waitMs);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         return false;
@@ -770,15 +840,18 @@ final class Screen5250 implements AutoCloseable {
 
   /* What Restore Screen gives back later: the screen and its fields rebuilt as a Write To Display */
   private byte[] saveScreen() {
-    ByteArrayOutputStream s = new ByteArrayOutputStream();
+    Field[] byAttr = new Field[buffer.length];
+    for (Field candidate : fields.values()) {
+      if (candidate.attrPos >= 0 && candidate.attrPos < byAttr.length) byAttr[candidate.attrPos] = candidate;
+    }
+    ByteArrayOutputStream s = new ByteArrayOutputStream(buffer.length + fields.size() * 10 + 32);
     s.write(ESC); s.write(0x12);
     s.write(ESC); s.write(rows == 27 ? 0x20 : 0x40);
     if (rows == 27) s.write(0x00);
     s.write(ESC); s.write(0x11); s.write(0x00); s.write(0x08);
     s.write(0x11); s.write(1); s.write(1);
     for (int pos = 0; pos < buffer.length; pos++) {
-      Field f = null;
-      for (Field candidate : fields.values()) if (candidate.attrPos == pos) { f = candidate; break; }
+      Field f = byAttr[pos];
       if (f != null) {
         s.write(0x11); s.write(pos / cols + 1); s.write(pos % cols + 1);
         s.write(0x1D); s.write(f.ffw1 & ~0x08 | (f.mdt ? 0x08 : 0)); s.write(f.ffw2);
@@ -805,28 +878,32 @@ final class Screen5250 implements AutoCloseable {
 
   /* ---- sending ---- */
 
-  /* A 5250 record: header (length, 12A0, flags, opcode), data, IAC EOR */
+  /* A 5250 record: header (length, 12A0, flags, opcode), data, IAC EOR (single escaped buffer) */
   private static byte[] gds(int flags, int opcode, byte[] data) {
-    ByteArrayOutputStream rec = new ByteArrayOutputStream();
+    ByteArrayOutputStream wire = new ByteArrayOutputStream(data.length + 16);
     int len = data.length + 10;
-    rec.write(len >> 8); rec.write(len & 0xFF);
-    rec.write(0x12); rec.write(0xA0);
-    rec.write(0); rec.write(0);
-    rec.write(0x04);
-    rec.write(flags); rec.write(0);
-    rec.write(opcode);
-    rec.write(data, 0, data.length);
-    ByteArrayOutputStream wire = new ByteArrayOutputStream();
-    for (byte b : rec.toByteArray()) {
-      wire.write(b);
-      if ((b & 0xFF) == IAC) wire.write(IAC);
-    }
+    writeEscaped(wire, (len >> 8) & 0xFF);
+    writeEscaped(wire, len & 0xFF);
+    writeEscaped(wire, 0x12);
+    writeEscaped(wire, 0xA0);
+    wire.write(0);
+    wire.write(0);
+    wire.write(0x04);
+    writeEscaped(wire, flags & 0xFF);
+    wire.write(0);
+    writeEscaped(wire, opcode & 0xFF);
+    for (byte b : data) writeEscaped(wire, b & 0xFF);
     wire.write(IAC);
     wire.write(EOR);
     return wire.toByteArray();
   }
 
-  /* Answers made while processing a record: sent outside the lock, in order */
+  private static void writeEscaped(ByteArrayOutputStream wire, int b) {
+    wire.write(b);
+    if (b == IAC) wire.write(IAC);
+  }
+
+  /* Answers made while processing a record: sent in order */
   private void sendLater(byte[] bytes) {
     try {
       send(bytes);
@@ -835,15 +912,18 @@ final class Screen5250 implements AutoCloseable {
     }
   }
 
+  /* Coalescing watch callback: cancels any pending watch update instead of spawning a thread per host write */
   private void sendLaterRun(Runnable r) {
-    Thread t = new Thread(() -> {
+    if (closing) return;
+    java.util.concurrent.ScheduledFuture<?> next = WATCH_SCHEDULER.schedule(() -> {
+      if (closing || closed()) return;
       try {
-        Thread.sleep(300);
         r.run();
       } catch (Exception ignored) {}
-    }, "mc-5250-watch");
-    t.setDaemon(true);
-    t.start();
+    }, 300, java.util.concurrent.TimeUnit.MILLISECONDS);
+    java.util.concurrent.ScheduledFuture<?> prev = watchTask.getAndSet(next);
+    if (prev != null) prev.cancel(false);
+    if (closing) next.cancel(false);
   }
 
   private void send(byte[] bytes) throws IOException {
@@ -865,9 +945,16 @@ final class Screen5250 implements AutoCloseable {
       case "CLEAR":    return AID_CLEAR;
       default: break;
     }
-    if (k.matches("F([1-9]|1[0-9]|2[0-4])")) {
-      int n = Integer.parseInt(k.substring(1));
-      return n <= 12 ? 0x30 + n : 0xB0 + (n - 12);
+    if (k.length() >= 2 && k.length() <= 3 && k.charAt(0) == 'F') {
+      int n = 0;
+      for (int i = 1; i < k.length(); i++) {
+        char c = k.charAt(i);
+        if (c < '0' || c > '9') return -1;
+        n = n * 10 + (c - '0');
+      }
+      if (n >= 1 && n <= 24) {
+        return n <= 12 ? 0x30 + n : 0xB0 + (n - 12);
+      }
     }
     return -1;
   }

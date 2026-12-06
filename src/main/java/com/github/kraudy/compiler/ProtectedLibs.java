@@ -6,7 +6,6 @@ import java.util.List;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 
 /*
  * protectedLibs: the libraries with production data that run_command, call_program and copy_rows never touch (and
@@ -19,7 +18,7 @@ final class ProtectedLibs {
   static final String TOOLS = "run_command, call_program and copy_rows";
   static final String REFUSALS = "run_command refuses until the list is set, and call_program refuses a program that "
       + "changes files; " + TOOLS + " never touch the libraries listed";
-  private static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory());
+  private static final ObjectMapper YAML = Mappers.yaml();
 
   private ProtectedLibs() {}
 

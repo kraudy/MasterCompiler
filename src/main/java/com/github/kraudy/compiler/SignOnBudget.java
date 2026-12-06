@@ -24,7 +24,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 final class SignOnBudget {
   static final String METHOD = "mc/signOn";
   static final String FROM_PC = "mc.signOnsFromPc";
-  private static final ObjectMapper mapper = new ObjectMapper();
+  private static final ObjectMapper mapper = Mappers.json();
   private static final int ASK_SECONDS = 60;
 
   private static int max = -1;  // -1: no limit

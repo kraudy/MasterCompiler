@@ -309,51 +309,6 @@ class PaseDeployFeedbackTest {
     assertEquals("RMVENVVAR ENVVAR(QIBM_QSH_CMD_OUTPUT) LEVEL(*JOB)", commands.get(1));
   }
 
-  /* An IFS in memory that keeps the bytes written */
-  static final class BytesIfs implements FileUpload.Ifs {
-    final Map<String, byte[]> files = new LinkedHashMap<String, byte[]>();
-    final Set<String> folders = new HashSet<String>();
-    final List<String> utf8 = new ArrayList<String>();
-    final Map<String, String> links = new HashMap<String, String>();  // a folder that is a symbolic link -> where it leads
-
-    private String real(String path) {
-      for (Map.Entry<String, String> link : links.entrySet()) {
-        if (path.equals(link.getKey()) || path.startsWith(link.getKey() + "/")) return link.getValue() + path.substring(link.getKey().length());
-      }
-      return path;
-    }
-
-    @Override public long[] stat(String path) {
-      byte[] bytes = files.get(real(path));
-      return bytes == null ? null : new long[] { bytes.length, 0 };
-    }
-    @Override public boolean isFolder(String path) {
-      return folders.contains(real(path));
-    }
-    @Override public void put(File local, String path) throws Exception {
-      files.put(real(path), Files.readAllBytes(local.toPath()));
-    }
-    @Override public void mkdirs(String path) {
-      for (String p = path; p.length() > 1; p = p.substring(0, p.lastIndexOf('/'))) folders.add(p);
-    }
-    @Override public void utf8(String path) {
-      utf8.add(path);
-    }
-    @Override public String realPath(String path) {
-      String real = real(path);
-      return files.containsKey(real) || folders.contains(real) ? real : null;
-    }
-    @Override public List<String> files(String folder, int max) {
-      List<String> under = new ArrayList<String>();
-      String root = real(folder);
-      for (String path : files.keySet()) if (path.startsWith(root + "/")) under.add(path.substring(root.length() + 1));
-      return under;
-    }
-    @Override public void delete(List<String> paths) {
-      for (String path : paths) files.remove(real(path));
-    }
-  }
-
   private void write(String name, String text) throws Exception {
     Files.write(dir.resolve(name), text.getBytes(StandardCharsets.UTF_8));
   }
@@ -369,7 +324,7 @@ class PaseDeployFeedbackTest {
     write("tool.exp", "#!\r\nsym1\r\n");
     write("main.rs", "fn main() {}\r\n");
     write("Makefile", "all:\r\n\tcc x.c\r\n");
-    BytesIfs ifs = new BytesIfs();
+    TestFakes.BytesIfs ifs = new TestFakes.BytesIfs();
     ifs.folders.add("/home/u/app");
 
     ObjectNode preview = FileUpload.handle(upload("build-tool.sh", false), dir.toFile(), ifs);
@@ -414,7 +369,7 @@ class PaseDeployFeedbackTest {
       out.putNextEntry(new ZipEntry("notes.txt"));
       out.write("line\r\n".getBytes(StandardCharsets.UTF_8));
     }
-    BytesIfs ifs = new BytesIfs();
+    TestFakes.BytesIfs ifs = new TestFakes.BytesIfs();
     ObjectNode preview = FileUpload.handle(upload("bundle.zip", false).put("extract", true), dir.toFile(), ifs);
     assertTrue(preview.path("eol").asText().startsWith("1 file(s) go with LF"), preview.toString());
     FileUpload.handle(upload("bundle.zip", true).put("extract", true), dir.toFile(), ifs);

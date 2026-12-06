@@ -96,56 +96,7 @@ public final class SpecResolver {
   }
 
   static boolean isIdentityParam(TargetKey key, ParamCmd param) {
-    CompCmd cmd = key.getCompilationCommand();
-    switch (param) {
-      case PGM:
-        switch (cmd) {
-          case CRTBNDRPG:
-          case CRTBNDCL:
-          case CRTBNDC:
-          case CRTRPGPGM:
-          case CRTCLPGM:
-            return true;
-          default:
-            return false;
-        }
-      case OBJ:
-        return cmd == CompCmd.CRTSQLRPGI;
-      case FILE:
-        switch (cmd) {
-          case CRTDSPF:
-          case CRTPF:
-          case CRTLF:
-          case CRTPRTF:
-            return true;
-          default:
-            return false;
-        }
-      case MODULE:
-        switch (cmd) {
-          case CRTRPGMOD:
-          case CRTCLMOD:
-          case CRTCMOD:
-          case CRTSRVPGM:
-            return true;
-          default:
-            return false;
-        }
-      case SRVPGM:
-        return cmd == CompCmd.CRTSRVPGM;
-      case CMD:
-        return cmd == CompCmd.CRTCMD;
-      case BNDDIR:
-        return cmd == CompCmd.CRTBNDDIR;
-      case DTAARA:
-        return cmd == CompCmd.CRTDTAARA;
-      case DTAQ:
-        return cmd == CompCmd.CRTDTAQ;
-      case MSGF:
-        return cmd == CompCmd.CRTMSGF;
-      default:
-        return false;
-    }
+    return key.getCompilationCommand().isIdentityParam(param);
   }
 
   static boolean isIdentity(TargetKey key, ParamCmd param, String value) {

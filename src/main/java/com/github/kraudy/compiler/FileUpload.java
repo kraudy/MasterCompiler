@@ -27,7 +27,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 
 /*
  * upload_file: a file of the project folder on this PC (a built jar, a properties file, test input) to an IFS folder
@@ -74,7 +73,7 @@ final class FileUpload {
   private static final List<String> SYSTEM = Arrays.asList("/", "/QSYS.LIB", "/QIBM", "/QOPENSYS", "/QOPENSYS/QIBM",
       "/QOPENSYS/USR", "/QOPENSYS/PKGS", "/QOPENSYS/ETC", "/QDLS", "/QOPT", "/QFILESVR.400", "/QNTC", "/DEV", "/ETC", "/USR", "/BIN");
 
-  private static final ObjectMapper mapper = new ObjectMapper();
+  private static final ObjectMapper mapper = Mappers.json();
 
   /* After a refusal for a folder the spec does not list */
   static final String SPEC_READ = ". The spec is read at each call (no restart); when the folder is only for this task, "
@@ -106,7 +105,7 @@ final class FileUpload {
 
   /* A list from the spec (build.yaml, else mc-base.yaml) */
   private static List<String> specList(File project, String field) throws Exception {
-    ObjectMapper yaml = new ObjectMapper(new YAMLFactory());
+    ObjectMapper yaml = Mappers.yaml();
     for (String name : new String[] { "build.yaml", "mc-base.yaml" }) {
       File spec = new File(project, name);
       if (!spec.isFile()) continue;
@@ -499,13 +498,7 @@ final class FileUpload {
   }
 
   static String sha256(File file) throws Exception {
-    java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
-    try (java.io.InputStream in = new java.io.FileInputStream(file)) {
-      byte[] buffer = new byte[65536];
-      int n;
-      while ((n = in.read(buffer)) > 0) digest.update(buffer, 0, n);
-    }
-    return SqlTools.hex(digest.digest()).toLowerCase(Locale.ROOT);
+    return Utilities.sha256Hex(file);
   }
 
   /* Over SSH: SFTP (SshTarget writes <name>.part, checks the size and renames) */

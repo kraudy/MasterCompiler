@@ -32,11 +32,9 @@ import org.slf4j.LoggerFactory;
 import com.github.kraudy.compiler.CompilationPattern.ParamCmd;
 import com.github.kraudy.compiler.CompilationPattern.SysCmd;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ibm.as400.access.AS400;
@@ -65,10 +63,8 @@ public class McpServer {
       + "(logged in .mc/downloads.log)";
 
   private final ArgParser parser;
-  private final ObjectMapper mapper = new ObjectMapper();
-  private final ObjectMapper pretty = new ObjectMapper()
-      .enable(SerializationFeature.INDENT_OUTPUT)
-      .setSerializationInclusion(JsonInclude.Include.NON_NULL);
+  private final ObjectMapper mapper = Mappers.json();
+  private final ObjectMapper pretty = Mappers.prettyNonNullJson();
   private PrintStream protocolOut;
   private volatile RpcChannel channel;  // the client being served: answers go to it
 
@@ -205,10 +201,13 @@ public class McpServer {
     return callTool(params);
   }
 
+  private ObjectNode cachedToolsList;
+
   void close() {
     if (router != null) router.close();
     if (!readOnlyMode) ScreenTools.closeAll();
     disconnect();
+    workers.shutdown();
   }
 
   /* Serves its clients (stdin, the --tool / --script requests, or --socket clients) until they end; the exit code */
@@ -219,7 +218,7 @@ public class McpServer {
     MasterCompiler.quietLogs(parser.isVerbose());
     /* each connection opened, reopened or kept with a new library list: some systems limit sign-ons */
     for (Class<?> c : new Class<?>[] { HostConnections.class, ReadConnection.class }) {
-      ((ch.qos.logback.classic.Logger) LoggerFactory.getLogger(c)).setLevel(ch.qos.logback.classic.Level.INFO);
+      McLogging.setLevel(c, org.slf4j.event.Level.INFO);
     }
     SecretPrompt.sender(this::sendLine);
     if (parser.getMaxSignOns() >= 0) SignOnBudget.limit(parser.getMaxSignOns());
@@ -395,7 +394,11 @@ public class McpServer {
   }
 
   private ObjectNode toolsList() {
-    if (readOnlyMode) return readOnlyToolsList();
+    if (cachedToolsList != null) return cachedToolsList;
+    if (readOnlyMode) {
+      cachedToolsList = readOnlyToolsList();
+      return cachedToolsList;
+    }
     ObjectNode result = mapper.createObjectNode();
     ArrayNode tools = result.putArray("tools");
     tools.add(capabilitiesTool());
@@ -973,6 +976,7 @@ public class McpServer {
     tools.add(tool("joblog",
         "Joblog messages of the server's IBM i job since the previous joblog call (or since connecting).",
         joblog));
+    cachedToolsList = result;
     return result;
   }
 
@@ -2247,10 +2251,21 @@ public class McpServer {
     List<JsonNode> newFolders = new ArrayList<JsonNode>();
     if (!truncated) for (JsonNode f : added.path("folders")) newFolders.add(f);
     newFolders.sort((x, y) -> y.path("path").asText().length() - x.path("path").asText().length());
+    /* Pre-index current IFS entries by ancestor directory once: O(Files + F) instead of O(F * (Files + F)) */
+    java.util.Map<String, List<String>> entriesByAncestor = new java.util.HashMap<String, List<String>>();
+    for (String list : new String[] { "files", "folders" }) {
+      for (JsonNode e : now.path("ifs").path(list)) {
+        String p = e.path("path").asText();
+        for (int slash = p.lastIndexOf('/'); slash > 0; slash = p.lastIndexOf('/', slash - 1)) {
+          String anc = p.substring(0, slash);
+          entriesByAncestor.computeIfAbsent(anc, k -> new ArrayList<String>()).add(p);
+        }
+      }
+    }
     for (JsonNode f : newFolders) {
       String path = f.path("path").asText();
       if ((path + "/").startsWith(own)) continue;
-      String holds = heldBack(path, now, going);
+      String holds = heldBack(path, entriesByAncestor, going);
       if (keep.contains(path.toUpperCase(Locale.ROOT))) failed.add(path + ": kept (keep)");
       else if (holds != null) failed.add(path + ": stays, it holds " + holds);
       else if (!Inventory.deletable(f, folder, user, true)) failed.add(path + ": not this user's, or not inside " + folder);
@@ -2294,13 +2309,11 @@ public class McpServer {
   }
 
   /* A file or folder below a folder that is not going with it, named; null when everything in it goes */
-  private static String heldBack(String folder, JsonNode now, Set<String> going) {
-    String inside = folder + "/";
-    for (String list : new String[] { "files", "folders" }) {
-      for (JsonNode e : now.path("ifs").path(list)) {
-        String path = e.path("path").asText();
-        if (path.startsWith(inside) && !going.contains(path)) return path;
-      }
+  private static String heldBack(String folder, java.util.Map<String, List<String>> entriesByAncestor, Set<String> going) {
+    List<String> descendants = entriesByAncestor.get(folder);
+    if (descendants == null) return null;
+    for (String path : descendants) {
+      if (!going.contains(path)) return path;
     }
     return null;
   }
@@ -2319,16 +2332,19 @@ public class McpServer {
 
   /* Its compile's EVFEVENT member, when there is one (not every command writes it; same-named targets share it) */
   private void removeEventMember(String name) {
-    try (java.sql.Statement stmt = connection.createStatement();
-         java.sql.ResultSet rs = stmt.executeQuery(
-           "SELECT 1 FROM QSYS2.SYSPARTITIONSTAT WHERE TABLE_NAME = 'EVFEVENT' AND SYSTEM_TABLE_MEMBER = '" + name + "'" +
+    try (PreparedStatement stmt = connection.prepareStatement(
+           "SELECT 1 FROM QSYS2.SYSPARTITIONSTAT WHERE TABLE_NAME = 'EVFEVENT' AND SYSTEM_TABLE_MEMBER = ?" +
            " AND TABLE_SCHEMA = (SELECT SCHEMA_NAME FROM QSYS2.LIBRARY_LIST_INFO WHERE TYPE = 'CURRENT')")) {
-      if (!rs.next()) return;
+      stmt.setString(1, name);
+      try (java.sql.ResultSet rs = stmt.executeQuery()) {
+        if (!rs.next()) return;
+      }
     } catch (Exception e) {
       return;
     }
-    try (java.sql.Statement stmt = connection.createStatement()) {
-      stmt.execute("CALL QSYS2.QCMDEXC('RMVM FILE(*CURLIB/EVFEVENT) MBR(" + name + ")')");
+    try (PreparedStatement stmt = connection.prepareStatement("CALL QSYS2.QCMDEXC(?)")) {
+      stmt.setString(1, "RMVM FILE(*CURLIB/EVFEVENT) MBR(" + name + ")");
+      stmt.execute();
     } catch (Exception e) {
       logger.info("EVFEVENT member {} not removed: {}", name, e.getMessage());
     }
@@ -2550,19 +2566,20 @@ public class McpServer {
     }
     ArrayNode prot = result.putArray("protectedLibs");
     for (String lib : protectedLibs()) prot.add(lib);
+    BuildSpec loadedSpec = null;
     try {
-      BuildSpec spec = loadSpecOrSettings();
+      loadedSpec = loadSpecOrSettings();
       ArrayNode up = result.putArray("uploadFolders");  // where upload_file may write on the IBM i
-      for (String f : spec.uploadFolders) up.add(f);
+      for (String f : loadedSpec.uploadFolders) up.add(f);
       ArrayNode from = result.putArray("uploadSources");  // folders on the PC it may take files from, besides the project
-      for (String f : spec.uploadSources) from.add(f);
+      for (String f : loadedSpec.uploadSources) from.add(f);
     } catch (Exception noSpec) { /* shown without them */ }
     if (signOn == null) signOn = buildSignOn();
     if (signOn != null) SignOnGuard.known(signOn);
     /* Not connected (a rejected password, a network error): status still answers, with why */
     /* One answer to "can I use it": ready (signed on, the tools work) or failed (error says why) */
     try {
-      connectWithLibraryList();
+      connectWithLibraryList(loadedSpec);
       result.put("state", "ready");
       result.put("user", system.getUserId());
       result.put("system", system.getSystemName());
@@ -2689,12 +2706,12 @@ public class McpServer {
     File source = new File(target.getStreamFile());
     if (!source.isAbsolute()) source = new File(spec.getBaseDirectory() != null ? spec.getBaseDirectory() : projectDir().getPath(), target.getStreamFile());
 
+    List<String> sourceLines = java.nio.file.Files.readAllLines(source.toPath(), java.nio.charset.StandardCharsets.UTF_8);
     ObjectNode result = mapper.createObjectNode();
     result.put("program", curlib + "/" + program);
     ArrayNode writes = result.putArray("writes");
     List<String> forbidden = new java.util.ArrayList<String>();
-    for (java.util.Map.Entry<String, java.util.TreeSet<String>> file : FileWrites.parse(
-        java.nio.file.Files.readAllLines(source.toPath(), java.nio.charset.StandardCharsets.UTF_8)).entrySet()) {
+    for (java.util.Map.Entry<String, java.util.TreeSet<String>> file : FileWrites.parse(sourceLines).entrySet()) {
       String name = file.getKey();
       String lib = name.contains("/") ? name.substring(0, name.indexOf('/')) : SqlTools.libraryOf(connection, name, "*FILE");
       if (lib == null) lib = SqlTools.NOT_ON_LIST;
@@ -2711,7 +2728,6 @@ public class McpServer {
           + "nothing keeps it from production data. " + protectedLibsHint(), true);
     }
     /* Database writes are checked; other effects (jobs, the IFS, commands run by text) are only listed */
-    List<String> sourceLines = java.nio.file.Files.readAllLines(source.toPath(), java.nio.charset.StandardCharsets.UTF_8);
     String debugLines = null;
     List<String> debugVariables = null;
     int maxHits = Math.max(1, Math.min(args.path("maxHits").asInt(10), 50));
@@ -2856,16 +2872,17 @@ public class McpServer {
     List<String> ignorable = CommandExecutor.messageIds(given, "ignoreErrors");
     String upper = command.toUpperCase(java.util.Locale.ROOT);
     boolean display = ReadOnlyCommands.isOne(command);  // reads only: protectedLibs may be named
+    List<String> protLibs = protectedLibs();
     if (display) {
       connectWithLibraryList();
-      String refused = ReadOnlyCommands.check(command, currentLibrary(), protectedLibs());
+      String refused = ReadOnlyCommands.check(command, currentLibrary(), protLibs);
       if (refused != null) return toolResult("Refused: " + refused, true);
       command = ReadOnlyCommands.fromQsys(command);
-    } else if (protectedLibs().isEmpty()) {
+    } else if (protLibs.isEmpty()) {
       return toolResult("Refused: the spec sets no protectedLibs, so nothing keeps a command from production data. "
           + protectedLibsHint(), true);
     }
-    for (String lib : display ? Collections.<String>emptyList() : protectedLibs()) {
+    for (String lib : display ? Collections.<String>emptyList() : protLibs) {
       if (java.util.regex.Pattern.compile("(?<![A-Z0-9_$#@])" + java.util.regex.Pattern.quote(lib.trim().toUpperCase(java.util.Locale.ROOT))
           + "(?![A-Z0-9_$#@])").matcher(upper).find()) {
         return toolResult("Refused: the command names " + lib.trim().toUpperCase() + ", a protectedLibs library", true);

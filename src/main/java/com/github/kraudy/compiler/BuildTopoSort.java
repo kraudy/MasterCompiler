@@ -1,21 +1,20 @@
 package com.github.kraudy.compiler;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
-import java.util.Queue;
 import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /**
@@ -28,11 +27,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 public class BuildTopoSort {
   private static final Logger logger = LoggerFactory.getLogger(BuildTopoSort.class);
 
-  private final boolean debug;
   private final boolean verbose;
 
   public BuildTopoSort(boolean debug, boolean verbose) {
-    this.debug = debug;
     this.verbose = verbose;
   }
 
@@ -41,56 +38,61 @@ public class BuildTopoSort {
    * @throws DependencyCycle if a cycle is detected
    */
   public List<TargetKey> topologicalSort(BuildSpec globalSpec) {
-    Map<TargetKey, Integer> inDegree = new HashMap<>();
-    // adjacency: dependency -> list of targets that depend on it
-    Map<TargetKey, List<TargetKey>> dependents = new HashMap<>();
-
+    int n = globalSpec.targets.size();
+    TargetKey[] nodes = new TargetKey[n];
+    Map<TargetKey, Integer> indexOf = new HashMap<TargetKey, Integer>(n * 2);
+    int idx = 0;
     for (TargetKey target : globalSpec.targets.keySet()) {
-      inDegree.put(target, 0);
-      dependents.put(target, new ArrayList<>());
+      nodes[idx] = target;
+      indexOf.put(target, idx);
+      idx++;
     }
 
-    for (TargetKey target : globalSpec.targets.keySet()) {
+    int[] inDegree = new int[n];
+    @SuppressWarnings("unchecked")
+    List<Integer>[] dependents = new List[n];
+    for (int i = 0; i < n; i++) dependents[i] = new ArrayList<Integer>();
+
+    for (int i = 0; i < n; i++) {
       // children = dependencies that must be built before this target
-      for (TargetKey dep : target.getChildsList()) {
-        if (!inDegree.containsKey(dep)) {
-          continue; // dependency outside the graph
-        }
-        inDegree.put(target, inDegree.get(target) + 1);
-        dependents.get(dep).add(target);
+      for (TargetKey dep : nodes[i].getChildsList()) {
+        Integer depIdx = indexOf.get(dep);
+        if (depIdx == null) continue; // dependency outside the graph
+        inDegree[i]++;
+        dependents[depIdx].add(i);
       }
     }
 
     // Preserve discovery / YAML insertion order among ready nodes
-    Queue<TargetKey> queue = new LinkedList<>();
-    for (TargetKey target : globalSpec.targets.keySet()) {
-      if (inDegree.get(target) == 0) {
-        queue.add(target);
-      }
+    Deque<Integer> queue = new ArrayDeque<Integer>(n);
+    for (int i = 0; i < n; i++) {
+      if (inDegree[i] == 0) queue.addLast(i);
     }
 
-    List<TargetKey> order = new ArrayList<>();
+    List<TargetKey> order = new ArrayList<TargetKey>(n);
     while (!queue.isEmpty()) {
-      TargetKey target = queue.poll();
-      order.add(target);
+      int cur = queue.removeFirst();
+      order.add(nodes[cur]);
 
-      for (TargetKey depender : dependents.get(target)) {
-        int newDegree = inDegree.get(depender) - 1;
-        inDegree.put(depender, newDegree);
-        if (newDegree == 0) {
-          queue.add(depender);
+      List<Integer> deps = dependents[cur];
+      for (int i = 0, sz = deps.size(); i < sz; i++) {
+        int depIdx = deps.get(i);
+        if (--inDegree[depIdx] == 0) {
+          queue.addLast(depIdx);
         }
       }
     }
 
-    if (order.size() != globalSpec.targets.size()) {
-      List<String> remaining = new ArrayList<>();
-      for (Map.Entry<TargetKey, Integer> e : inDegree.entrySet()) {
-        if (e.getValue() > 0) {
-          remaining.add(e.getKey().asString());
+    if (order.size() != n) {
+      Map<TargetKey, Integer> remainingMap = new LinkedHashMap<TargetKey, Integer>();
+      List<String> remaining = new ArrayList<String>();
+      for (int i = 0; i < n; i++) {
+        if (inDegree[i] > 0) {
+          remainingMap.put(nodes[i], inDegree[i]);
+          remaining.add(nodes[i].asString());
         }
       }
-      throw new DependencyCycle(sampleCyclePath(inDegree), remaining);
+      throw new DependencyCycle(sampleCyclePath(remainingMap), remaining);
     }
 
     if (verbose) {
@@ -108,15 +110,17 @@ public class BuildTopoSort {
    * ({@code A -> B -> A}) when a cycle exists inside the unresolved set.
    */
   static List<String> sampleCyclePath(Map<TargetKey, Integer> inDegree) {
-    Set<TargetKey> remaining = new HashSet<>();
+    Set<TargetKey> remaining = new LinkedHashSet<TargetKey>();
     for (Map.Entry<TargetKey, Integer> e : inDegree.entrySet()) {
       if (e.getValue() > 0) remaining.add(e.getKey());
     }
-    List<String> path = new ArrayList<>();
+    List<String> path = new ArrayList<String>();
+    Set<TargetKey> visited = new HashSet<TargetKey>();
     for (TargetKey start : remaining) {
-      List<TargetKey> stack = new ArrayList<>();
-      Set<TargetKey> onStack = new LinkedHashSet<>();
-      if (walkCycle(start, remaining, stack, onStack)) {
+      if (visited.contains(start)) continue;
+      List<TargetKey> stack = new ArrayList<TargetKey>();
+      Set<TargetKey> onStack = new LinkedHashSet<TargetKey>();
+      if (walkCycle(start, remaining, visited, stack, onStack)) {
         /* the walk may reach the cycle from outside it (D, A, B, A): the cycle starts where its last node first is */
         TargetKey closing = stack.get(stack.size() - 1);
         for (TargetKey key : stack.subList(stack.indexOf(closing), stack.size())) path.add(key.asString());
@@ -131,17 +135,19 @@ public class BuildTopoSort {
    * agent reads it as it reads a build report): the circle, every target it leaves unbuilt, and what to look at.
    */
   static final class DependencyCycle extends IllegalArgumentException {
-    private static final ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+    private static final ObjectMapper mapper = Mappers.prettyJson();
     final List<String> cycle;
     final List<String> unresolved;
+    private final String formattedMessage;
 
     DependencyCycle(List<String> cycle, List<String> unresolved) {
       super("Cycle detected in dependency graph: " + (cycle.isEmpty() ? unresolved : String.join(" -> ", cycle)));
       this.cycle = cycle;
       this.unresolved = unresolved;
+      this.formattedMessage = formatMessage(cycle, unresolved, super.getMessage());
     }
 
-    @Override public String getMessage() {
+    private static String formatMessage(List<String> cycle, List<String> unresolved, String fallback) {
       ObjectNode report = mapper.createObjectNode();
       report.put("error", "dependencyCycle");
       report.put("success", false);
@@ -155,30 +161,38 @@ public class BuildTopoSort {
       try {
         return mapper.writeValueAsString(report);
       } catch (Exception e) {
-        return super.getMessage();
+        return fallback;
       }
     }
 
+    @Override public String getMessage() {
+      return formattedMessage;
+    }
+
     @Override public String toString() {
-      return getMessage();
+      return formattedMessage;
     }
   }
 
+  /* 3-color DFS: check onStack (GRAY) before visited (BLACK) so cycles are found in O(V + E) */
   private static boolean walkCycle(
-      TargetKey node, Set<TargetKey> remaining, List<TargetKey> stack, Set<TargetKey> onStack) {
+      TargetKey node, Set<TargetKey> remaining, Set<TargetKey> visited,
+      List<TargetKey> stack, Set<TargetKey> onStack) {
     if (!remaining.contains(node)) return false;
     if (onStack.contains(node)) {
       stack.add(node);
       return true;
     }
+    if (visited.contains(node)) return false;
     stack.add(node);
     onStack.add(node);
     for (TargetKey dep : node.getChildsList()) {
       if (dep == null || !remaining.contains(dep)) continue;
-      if (walkCycle(dep, remaining, stack, onStack)) return true;
+      if (walkCycle(dep, remaining, visited, stack, onStack)) return true;
     }
     stack.remove(stack.size() - 1);
     onStack.remove(node);
+    visited.add(node);
     return false;
   }
 
@@ -188,7 +202,7 @@ public class BuildTopoSort {
    */
   public void reorderSpec(BuildSpec globalSpec) {
     List<TargetKey> order = topologicalSort(globalSpec);
-    LinkedHashMap<TargetKey, BuildSpec.TargetSpec> reordered = new LinkedHashMap<>();
+    LinkedHashMap<TargetKey, BuildSpec.TargetSpec> reordered = new LinkedHashMap<TargetKey, BuildSpec.TargetSpec>(order.size() * 2);
     for (TargetKey key : order) {
       reordered.put(key, globalSpec.targets.get(key));
     }

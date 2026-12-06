@@ -27,7 +27,7 @@ final class RowChanges {
   static final int MAX_ROWS = 1000;  // per query and snapshot
   static final int SHOWN = 50;       // inserted / deleted / changed rows listed per query
 
-  private static final ObjectMapper mapper = new ObjectMapper();
+  private static final ObjectMapper mapper = Mappers.json();
 
   final String sql;
   final List<String> key = new ArrayList<String>();

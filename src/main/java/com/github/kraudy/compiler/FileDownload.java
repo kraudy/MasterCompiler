@@ -55,7 +55,7 @@ final class FileDownload {
   }
 
   static final long MAX_BYTES = 512L * 1024 * 1024;
-  private static final ObjectMapper mapper = new ObjectMapper();
+  private static final ObjectMapper mapper = Mappers.json();
   private static final Logger logger = LoggerFactory.getLogger(FileDownload.class);
 
   /*

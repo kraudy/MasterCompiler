@@ -307,4 +307,32 @@ class CapabilitiesTest {
     }
     assertTrue(skill.contains(section), "SKILL.md's capabilities section is old: run with -Dcapabilities.write=true");
   }
+
+  @Test
+  void toolWordsCacheRefreshesAtomicallyAcrossToolsNodes() throws Exception {
+    Capabilities caps = Capabilities.load();
+    JsonNode fullTools = SERVER.localResult("tools/list", mapper.createObjectNode()).path("tools");
+    JsonNode readOnlyTools = READ_ONLY.localResult("tools/list", mapper.createObjectNode()).path("tools");
+
+    ObjectNode a = caps.answer("objects into a save file", fullTools, false, mapper);
+    ObjectNode b = caps.answer("objects into a save file", readOnlyTools, false, mapper);
+    assertFalse(a.path("matches").get(0).has("availableHere"));
+    assertFalse(b.path("matches").get(0).path("availableHere").asBoolean(true));
+
+    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+    try {
+      List<java.util.concurrent.Future<Boolean>> futures = new ArrayList<java.util.concurrent.Future<Boolean>>();
+      for (int i = 0; i < 40; i++) {
+        final boolean ro = (i % 2 == 1);
+        futures.add(pool.submit(() -> {
+          ObjectNode ans = caps.answer("objects into a save file", ro ? readOnlyTools : fullTools, false, mapper);
+          JsonNode first = ans.path("matches").get(0);
+          return ro ? !first.path("availableHere").asBoolean(true) : !first.has("availableHere");
+        }));
+      }
+      for (java.util.concurrent.Future<Boolean> f : futures) assertTrue(f.get(5, java.util.concurrent.TimeUnit.SECONDS));
+    } finally {
+      pool.shutdownNow();
+    }
+  }
 }

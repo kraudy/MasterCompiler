@@ -135,4 +135,15 @@ public class SqlToolsTest {
     JsonNode schema = new SqlTools().findObject(system(asked), "APP_DATA", "*LIB");
     assertEquals("APPDA00001", schema.path("libraries").get(0).path("name").asText(), schema.toString());
   }
+
+  @Test
+  void omittedColumnsAreNamedOnTheCommandLine() {
+    com.fasterxml.jackson.databind.node.ObjectNode result = Mappers.json().createObjectNode();
+    result.putArray("columns").add("A");
+    result.putArray("rows");
+    result.put("rowCount", 0);
+    result.put("columnsOmitted", 2);
+    result.putArray("omittedColumns").add("B").add("C");
+    assertTrue(SqlQuery.format(result).endsWith("2 more columns not shown: B C"), SqlQuery.format(result));
+  }
 }

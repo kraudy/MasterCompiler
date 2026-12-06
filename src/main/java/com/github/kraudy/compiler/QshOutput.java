@@ -29,7 +29,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  */
 final class QshOutput {
   private static final Logger logger = LoggerFactory.getLogger(QshOutput.class);
-  private static final ObjectMapper mapper = new ObjectMapper();
+  private static final ObjectMapper mapper = Mappers.json();
 
   static final Set<String> COMMANDS = new HashSet<String>(Arrays.asList("QSH", "STRQSH"));
   static final String VARIABLE = "QIBM_QSH_CMD_OUTPUT";

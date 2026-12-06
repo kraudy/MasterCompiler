@@ -3,6 +3,29 @@
 What changed in each release, for people updating MasterCompiler (MC) and for agents reading the setup guide.
 Download any release from https://github.com/kraudy/MasterCompiler/releases.
 
+## v0.3.61
+
+- Smaller fat JAR (`12 MB` -> `8.74 MiB`, `-32%` entries), faster cold start (`--version` `-52%` time / `-18%` RSS,
+  `--scan` `-36%` time), and lower runtime memory/CPU across CLI, MCP, scanner, SQL, and 5250 paths with full Java 8
+  PASE compatibility:
+  - Replaced `logback-classic` and `logback.xml` with a lightweight Java 8 SLF4J 2.0 provider (`McLogging`) supporting
+    hierarchical levels and dynamic `System.out` redirection for `Stdio`/MCP, and trimmed unused `jt400` GUI/legacy
+    packages in `maven-shade-plugin` with `ServicesResourceTransformer` preserving `java.sql.Driver` and SLF4J services.
+  - Consolidated 52 scattered `ObjectMapper`/`YAMLFactory` allocations into lazy immutable holders (`Mappers`).
+  - Pushed command/parameter/type metadata into declarative tables on `CompilationPattern` (`tryParse`, O(1) `hasParam`,
+    `ALLOWED_PARAM_VALUES`, `CompCmd`/`ObjectType`/`SourceType` attributes), compact lazy `ParamMap`, cached `TargetKey`
+    identity, and shared helpers in `Utilities`.
+  - Eliminated quadratic and repeated work across `BuildTopoSort` (3-color DFS + Kahn `ArrayDeque`), `DiffPlanner`,
+    `SourceScanner` (`walkFileTree` with `SKIP_SUBTREE` preserving file symlinks), `SourceNaming`, `SpecGenerator`,
+    `TobiConverter`, `SourceLocator` (single-query copy resolution, parameterized `BOUND_SRVPGM_INFO`), and
+    `DependencyAwareness` (per-run caches cleared in `finally`, `srvpgm`/`module` reverse indexes, `fileOverrideMap` fix).
+  - Reduced allocations, round-trips, and blocking in `MasterCompiler` / `CommandExecutor` (single-query `JOBLOG_INFO`
+    and `SPOOLED_FILE_INFO`), `SqlTools`, `RpcChannel` (direct UTF-8 streaming), `Screen5250` (`BufferedInputStream`,
+    cached `CcsidTable`, lock-free `close()`, shared coalescing watch scheduler, deadline-based `waitForInput`),
+    `McpServer`, and `SshMcpProxy`.
+- Consolidated the unit test suite around domain-aligned suites and shared `TestFakes`, removing empty/grab-bag files,
+  fixing skipped assertions and temp-dir leaks, and adding regression tests (440/440 unit tests passing).
+
 ## v0.3.60
 
 - New CLI mode `--setup-ssh-key [--ssh-key <path>] [--dry-run]`: explicitly sets up SSH publickey authentication on

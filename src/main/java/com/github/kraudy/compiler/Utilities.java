@@ -19,7 +19,6 @@ import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.exc.MismatchedInputException;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.github.kraudy.compiler.BuildSpec.TargetSpec;
 import com.github.kraudy.compiler.CompilationPattern.Command;
 import com.github.kraudy.compiler.CompilationPattern.CompCmd;
@@ -44,32 +43,82 @@ public class Utilities {
     ") "
   ;
 
+  static final Pattern WHITESPACE = Pattern.compile("\\s+");
+  static final Pattern LINE_BREAK = Pattern.compile("\\R");
+  private static final char[] HEX_LOWER = "0123456789abcdef".toCharArray();
+  private static final char[] HEX_UPPER = "0123456789ABCDEF".toCharArray();
+
+  static String hexLower(byte[] bytes) {
+    return hex(bytes, bytes.length, HEX_LOWER);
+  }
+
+  static String hexLower(byte[] bytes, int count) {
+    return hex(bytes, Math.min(bytes.length, count), HEX_LOWER);
+  }
+
+  static String hexUpper(byte[] bytes) {
+    return hex(bytes, bytes.length, HEX_UPPER);
+  }
+
+  private static String hex(byte[] bytes, int count, char[] digits) {
+    char[] out = new char[count * 2];
+    for (int i = 0; i < count; i++) {
+      int v = bytes[i] & 0xFF;
+      out[i * 2] = digits[v >>> 4];
+      out[i * 2 + 1] = digits[v & 0x0F];
+    }
+    return new String(out);
+  }
+
+  static String sha256Hex(byte[] bytes) throws Exception {
+    return hexLower(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+  }
+
+  static String sha256Hex(File file) throws Exception {
+    java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+    byte[] buf = new byte[16384];
+    try (InputStream in = new FileInputStream(file)) {
+      for (int n; (n = in.read(buf)) > 0;) digest.update(buf, 0, n);
+    }
+    return hexLower(digest.digest());
+  }
+
+  /* Exact equivalent of value.replaceAll("\\s+$", "") (ASCII whitespace class [ \t\n\x0B\f\r]) */
+  static String rtrimWhitespace(String value) {
+    if (value == null) return null;
+    int end = value.length();
+    while (end > 0 && isAsciiRegexSpace(value.charAt(end - 1))) end--;
+    return end == value.length() ? value : value.substring(0, end);
+  }
+
+  private static boolean isAsciiRegexSpace(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\u000B';
+  }
+
+  static String resolveFullPath(String baseDir, String streamFile) {
+    if (streamFile == null) return baseDir;
+    String rel = textOf(streamFile);
+    if (rel.startsWith("/") || (rel.length() > 2 && rel.charAt(1) == ':')) {
+      return rel;
+    }
+    if (baseDir == null || baseDir.isEmpty()) return rel;
+    if (baseDir.endsWith("/") || baseDir.endsWith("\\")) {
+      return baseDir + rel;
+    }
+    return baseDir + "/" + rel;
+  }
+
   public static void SetDefaultParams(TargetKey targetKey) {
+    CompCmd cmd = targetKey.getCompilationCommand();
 
     /* Set source Pf and source member values */
-    switch (targetKey.getCompilationCommand()) {
-      case CRTSQLRPGI:
-      case CRTBNDRPG:
-      case CRTBNDCL:
-      case CRTRPGPGM:
-      case CRTCLPGM:
-      case CRTDSPF:
-      case CRTPF:
-      case CRTLF:
-      case CRTSRVPGM:
-      case CRTRPGMOD:
-      case CRTCLMOD:
-      case CRTCMOD:
-      case CRTBNDC:
-      case RUNSQLSTM:
-      case CRTCMD:
-        targetKey.put(ParamCmd.SRCFILE, targetKey.getQualifiedSourceFile())
-          .put(ParamCmd.SRCMBR, targetKey.getSourceName());
-        break;
+    if (cmd.takesSourceMember) {
+      targetKey.put(ParamCmd.SRCFILE, targetKey.getQualifiedSourceFile())
+        .put(ParamCmd.SRCMBR, targetKey.getSourceName());
     }
 
     /* Set default values */
-    switch (targetKey.getCompilationCommand()) {
+    switch (cmd) {
       case CRTSQLRPGI:
         targetKey.put(ParamCmd.OBJ, targetKey.getQualifiedObject())
           .put(ParamCmd.OBJ, targetKey.getQualifiedObject(ValCmd.CURLIB))
@@ -81,7 +130,7 @@ public class Utilities {
           .put(ParamCmd.RPGPPOPT, "*LVL2")
           .put(ParamCmd.COMPILEOPT, "TGTCCSID(*JOB)");
         break;
-    
+
       case CRTBNDRPG:
       case CRTBNDCL:
       case CRTBNDC:
@@ -99,7 +148,7 @@ public class Utilities {
         targetKey.put(ParamCmd.FILE, targetKey.getQualifiedObject())
           .put(ParamCmd.FILE, targetKey.getQualifiedObject(ValCmd.CURLIB));
         break;
-      
+
       case CRTSRVPGM:
         targetKey.put(ParamCmd.SRVPGM, targetKey.getQualifiedObject())
           .put(ParamCmd.SRVPGM, targetKey.getQualifiedObject(ValCmd.CURLIB))
@@ -120,38 +169,31 @@ public class Utilities {
       case RUNSQLSTM:
         targetKey.put(ParamCmd.COMMIT, ValCmd.NONE)
           .put(ParamCmd.DBGVIEW, ValCmd.SOURCE)
-          .put(ParamCmd.OPTION, ValCmd.LIST)
           /* DECIMAL(9,2) must not depend on the job's decimal point (a comma in many locales) */
           .put(ParamCmd.DECMPT, ValCmd.PERIOD);
         break;
 
-      default:
-        break;
-    }
-
-    /* Cmd specific params */
-    switch (targetKey.getCompilationCommand()) {
       case CRTCMD:
         targetKey.put(ParamCmd.CMD, targetKey.getQualifiedObject())
           .put(ParamCmd.CMD, targetKey.getQualifiedObject(ValCmd.CURLIB))
           /* Processing program defaults to the command's name, as in TOBi; PGM in the spec wins */
           .put(ParamCmd.PGM, targetKey.getObjectName());
         break;
-    
+
       case CRTBNDDIR:
         /* the binding directory MC creates: in its target library (references elsewhere default to *LIBL) */
         targetKey.put(ParamCmd.BNDDIR, (targetKey.isCurLib() ? ValCmd.CURLIB.toString() : targetKey.getLibrary())
             + "/" + targetKey.getObjectName());
         break;
-    
+
       case CRTDTAARA:
         targetKey.put(ParamCmd.DTAARA, targetKey.getObjectName());
         break;
-    
+
       case CRTDTAQ:
         targetKey.put(ParamCmd.DTAQ, targetKey.getObjectName());
         break;
-    
+
       case CRTMSGF:
         targetKey.put(ParamCmd.MSGF, targetKey.getObjectName());
         break;
@@ -160,58 +202,22 @@ public class Utilities {
         break;
     }
 
-    /* Set creation override value */
-    switch (targetKey.getCompilationCommand()) {
-      case CRTSRVPGM:
-      case CRTBNDRPG:
-      case CRTBNDCL:
-      case CRTBNDC:
-      case CRTRPGMOD:
-      case CRTCLMOD:
-      case CRTCMOD:
-      case CRTSQLRPGI:
-      case CRTRPGPGM:
-      case CRTCLPGM:
-      case CRTDSPF:
-      case CRTPRTF:
-        targetKey.put(ParamCmd.REPLACE, ValCmd.YES);
-        break;
-    
-      default:
-        break;
+    if (cmd.defaultReplace) {
+      targetKey.put(ParamCmd.REPLACE, ValCmd.YES);
     }
 
-    /* Set option and genopt */
-    switch (targetKey.getCompilationCommand()) {
-      case CRTSRVPGM:
-      case CRTBNDRPG:
-      case CRTBNDCL:
-      case CRTBNDC:
-      case CRTRPGMOD:
-      case CRTCLMOD:
-      case CRTCMOD:
-      case CRTSQLRPGI:
-      case CRTDSPF:
-      case CRTPF:
-      case CRTLF:
-        targetKey.put(ParamCmd.OPTION, ValCmd.EVENTF);
-        break;
-    }
-
-    switch (targetKey.getCompilationCommand()) {
-      case CRTRPGPGM:
-      case CRTCLPGM:
-        targetKey.put(ParamCmd.OPTION, ValCmd.LSTDBG)
-          .put(ParamCmd.GENOPT, ValCmd.LIST);
-        break;
+    if (cmd.defaultOption != null) {
+      targetKey.put(ParamCmd.OPTION, cmd.defaultOption);
+      if (cmd.defaultOption == ValCmd.LSTDBG) {
+        targetKey.put(ParamCmd.GENOPT, ValCmd.LIST);
+      }
     }
 
     /* ILE C's own default is *NOIFSIO: IFS APIs (fopen, open, ...) then fail at run time. A spec can opt
        out with SYSIFCOPT: "*NOIFSIO"; its params are applied after these defaults. */
-    if (targetKey.getCompilationCommand() == CompCmd.CRTCMOD || targetKey.getCompilationCommand() == CompCmd.CRTBNDC) {
+    if (cmd == CompCmd.CRTCMOD || cmd == CompCmd.CRTBNDC) {
       targetKey.put(ParamCmd.SYSIFCOPT, "*IFS64IO");
     }
-
   }
 
   /**
@@ -296,7 +302,7 @@ public class Utilities {
   }
 
   public static BuildSpec deserializeYaml(InputStream yamlStream, boolean overlay) {
-    ObjectMapper mapper = new ObjectMapper(new YAMLFactory());
+    ObjectMapper mapper = Mappers.yaml();
     BuildSpec spec;
 
     if (yamlStream == null) throw new RuntimeException("YAML InputStream must be provided");
@@ -345,43 +351,32 @@ public class Utilities {
   private static String firstLine(Exception e) {
     String message = e instanceof com.fasterxml.jackson.core.JsonProcessingException
         ? ((com.fasterxml.jackson.core.JsonProcessingException) e).getOriginalMessage() : e.getMessage();
-    return message == null ? e.toString() : message.split("\\R")[0];
+    return message == null ? e.toString() : LINE_BREAK.split(message, 2)[0];
   }
 
   public static String nodeToString(JsonNode node) {
     if (node.isNull()) throw new RuntimeException("Node value can not be null");
 
     if (node.isBoolean()) {
-      if (node.asBoolean()) {
-        return ValCmd.YES.toString();
-      } else {
-        return ValCmd.NO.toString();
-      }
+      return node.asBoolean() ? ValCmd.YES.toString() : ValCmd.NO.toString();
     }
 
     /* Convert list to space separated string */
     if (node.isArray()) {
-        List<String> elements = new ArrayList<>();
-        node.elements().forEachRemaining(child -> {
-            if (child.isNull()) return;
-            /* Try to get ValCmd from node */
-            try {  elements.add(ValCmd.fromString(child.asText()).toString()); }
-            catch (Exception ignored) { elements.add(child.asText()); }
-        });
-        return String.join(" ", elements).trim(); // Space sparated list
+      StringBuilder sb = new StringBuilder();
+      node.elements().forEachRemaining(child -> {
+        if (child.isNull()) return;
+        String text = child.asText();
+        ValCmd val = ValCmd.tryParse(text);
+        if (sb.length() > 0) sb.append(' ');
+        sb.append(val != null ? val.toString() : text);
+      });
+      return sb.toString().trim();
     }
 
-    /* Try to get ValCmd string from node */
-    try { return ValCmd.fromString(node.asText()).toString(); }
-    catch (Exception ignored) { 
-      try {
-        /* Try to get text from node */
-        return node.asText();
-      } catch (Exception e) {
-        throw new RuntimeException("Could not extract text from node");
-      }
-    }
-    
+    String text = node.asText();
+    ValCmd val = ValCmd.tryParse(text);
+    return val != null ? val.toString() : text;
   }
 
   /* 
@@ -395,35 +390,38 @@ public class Utilities {
       /* List of IFS directories: quote each one (special values such as *NONE stay as they are) */
       case INCDIR:
         if (value.contains("'")) return value;
-        List<String> dirs = new ArrayList<>();
-        for (String dir : value.trim().split("\\s+")) {
-          dirs.add(dir.startsWith("*") ? dir : "''" + dir + "''");
+        StringBuilder dirs = new StringBuilder();
+        for (String dir : WHITESPACE.split(value.trim())) {
+          if (dirs.length() > 0) dirs.append(' ');
+          if (dir.startsWith("*")) dirs.append(dir);
+          else dirs.append("''").append(dir).append("''");
         }
-        return String.join(" ", dirs);
-    
+        return dirs.toString();
+
       case MODULE:
       case OBJ:
       case TOFILE:
         /* An unqualified object name is *LIBL/NAME; a special value (*ALL, *SRVPGM, *IMMED) or a piece of an entry in
            parentheses ((LIB/X *SRVPGM *IMMED)) stays as written */
-        List<String> items = new ArrayList<>();
-        for (String item : value.trim().split("\\s+")) {
-          items.add(UNQUALIFIED_NAME.matcher(item).matches() ? ValCmd.LIBL.toString() + "/" + item : item);
+        StringBuilder items = new StringBuilder();
+        for (String item : WHITESPACE.split(value.trim())) {
+          if (items.length() > 0) items.append(' ');
+          if (UNQUALIFIED_NAME.matcher(item).matches()) items.append(ValCmd.LIBL.toString()).append('/').append(item);
+          else items.append(item);
         }
-        return String.join(" ", items);
+        return items.toString();
 
       case SRCFILE:
         /* If not qualified, set to LIBL */
-        if(!value.contains("/")) value = ValCmd.LIBL.toString() + "/" + value;
+        if (!value.contains("/")) value = ValCmd.LIBL.toString() + "/" + value;
         break;
 
       case BNDDIR:
         /* A reference (CRTBNDRPG, CRTPGM, ADDBNDDIRE ...): unqualified is *LIBL, like the commands' own default.
            Project binding directories are pointed at their library by MasterCompiler.qualifyProjectObjects. */
         if (value.trim().startsWith("*") && !value.contains("/")) break;  // *NONE
-        String[] bndDirs = value.trim().split("\\s+");
         StringBuilder qualified = new StringBuilder();
-        for (String dir : bndDirs) {
+        for (String dir : WHITESPACE.split(value.trim())) {
           if (qualified.length() > 0) qualified.append(' ');
           qualified.append(dir.contains("/") ? dir : ValCmd.LIBL.toString() + "/" + dir);
         }
@@ -432,25 +430,21 @@ public class Utilities {
       case DTAARA:
       case DTAQ:
         /* If not qualified, set to CURLIB */
-        if(!value.contains("/")) value = ValCmd.CURLIB.toString() + "/" + value;
+        if (!value.contains("/")) value = ValCmd.CURLIB.toString() + "/" + value;
         break;
 
       case CVTOPT:
         String[] cvtoptList = value.split(" ");
-        if(cvtoptList.length <= 1) {
+        if (cvtoptList.length <= 1) {
           return value; // If just one value, no need to do ValCmd parse because the deserializer already does it.
         }
-        value = "";
-        /* Do ValCmd parsing */
-        for(String item : cvtoptList){
-          try { value += ValCmd.fromString(item).toString(); }
-          catch (Exception ignored) {
-            value += item;
-          }
-          value += " "; // Add separator.
+        StringBuilder cvt = new StringBuilder(value.length() + 16);
+        for (String item : cvtoptList) {
+          ValCmd v = ValCmd.tryParse(item);
+          cvt.append(v != null ? v.toString() : item).append(' ');
         }
-        return value.trim();
-    
+        return cvt.toString().trim();
+
       default:
         break;
     }
@@ -501,12 +495,10 @@ public class Utilities {
         /* OBJ param is used by other commands like AddBndDirE where *LIBL is valid but not here */
         if (key.containsKey(ParamCmd.OBJ)) {
           String obj = key.get(ParamCmd.OBJ);
-          String[] objList = obj.split("/");
-          try{
-            if (ValCmd.LIBL == ValCmd.fromString(objList[0])){
-              key.put(ParamCmd.OBJ, ValCmd.CURLIB.toString() + "/" + objList[1]);
-            }
-          } catch (Exception ignore) {}
+          int slash = obj.indexOf('/');
+          if (slash >= 0 && ValCmd.LIBL == ValCmd.tryParse(obj.substring(0, slash))) {
+            key.put(ParamCmd.OBJ, ValCmd.CURLIB.toString() + "/" + obj.substring(slash + 1));
+          }
         }
 
         break;
@@ -523,11 +515,9 @@ public class Utilities {
         if (key.containsKey(ParamCmd.TYPE) && key.containsKey(ParamCmd.VALUE)){
           String type = key.get(ParamCmd.TYPE);
           String value = key.get(ParamCmd.VALUE);
-          try{
-            if (ValCmd.CHAR == ValCmd.fromString(type)){
-              key.put(ParamCmd.VALUE, "''" + value + "''");
-            }
-          } catch (Exception ignore) {}
+          if (ValCmd.CHAR == ValCmd.tryParse(type)) {
+            key.put(ParamCmd.VALUE, "''" + value + "''");
+          }
         }
         break;
 
@@ -602,7 +592,7 @@ public class Utilities {
   static String bindingEntries(String value) {
     if (value.contains("(")) return value;
     List<List<String>> entries = new ArrayList<>();
-    for (String token : value.trim().split("\\s+")) {
+    for (String token : WHITESPACE.split(value.trim())) {
       if (token.startsWith("*") && !token.contains("/") && !entries.isEmpty()) entries.get(entries.size() - 1).add(token);
       else entries.add(new ArrayList<>(Arrays.asList(token)));
     }
@@ -637,98 +627,17 @@ public class Utilities {
   }
 
 
-  /* Validates param against command pattern */
+  /* Validates param against command pattern in O(1) */
   public static boolean validateCommandParam(Command cmd, ParamCmd param) {
-    if (!CompilationPattern.getCommandPattern(cmd).contains(param)) {
-      return false;
-    }
-
-    return true;
+    return CompilationPattern.hasParam(cmd, param);
   }
 
   public static boolean validateParamValue(CompCmd cmd, ParamCmd param, String value) {
-    ValCmd valOption;
-    try{
-      valOption = ValCmd.fromString(value);
-    } catch (Exception ignore) { return true;} // if not ValCmd, omit
-
-    if (cmd == CompCmd.CRTRPGPGM){
-      switch (param) {
-        case OPTION:
-          if (!Arrays.asList(ValCmd.SOURCE, ValCmd.NOSOURCE, ValCmd.SRC, ValCmd.NOSRC, ValCmd.XREF, ValCmd.NOXREF, 
-            ValCmd.GEN, ValCmd.NOGEN, ValCmd.DUMP, ValCmd.NODUMP,   ValCmd.SECLVL,   ValCmd.NOSECLVL, ValCmd.SRCDBG,  
-            ValCmd.NOSRCDBG, ValCmd.LSTDBG,   ValCmd.NOLSTDBG).contains(valOption))
-            return false;
-          break;
-      
-        default:
-          return true;
-      }
-    }
-
-    if (cmd == CompCmd.CRTCLPGM){
-      switch (param) {
-        case OPTION:
-          if (!Arrays.asList(ValCmd.SOURCE, ValCmd.NOSOURCE,ValCmd.SRC, ValCmd.NOSRC, ValCmd.XREF, ValCmd.NOXREF,  
-            ValCmd.GEN, ValCmd.NOGEN, ValCmd.SECLVL, ValCmd.NOSECLVL, ValCmd.SRCDBG, ValCmd.NOSRCDBG, 
-            ValCmd.LSTDBG, ValCmd.NOLSTDBG, ValCmd.DOSLTLVL, ValCmd.NODOSLTLVL).contains(valOption))
-            return false;
-          break;
-
-        default:
-          return true;
-      }
-    }
-
-    if (cmd == CompCmd.RUNSQLSTM){
-      switch (param) {
-        case OPTION:
-          if (!Arrays.asList(ValCmd.LIST, ValCmd.NOSRC, ValCmd.ERRLIST, ValCmd.NOLIST).contains(valOption))
-            return false;
-          break;
-          
-        case DBGVIEW:
-          if (!Arrays.asList(ValCmd.NONE, ValCmd.SOURCE, ValCmd.STMT, ValCmd.LIST).contains(valOption))
-            return false;
-          break;
-      
-        default:
-          return true;
-      }
-    }
-
-    if (cmd == CompCmd.CRTSQLRPGI){
-      switch (param) {
-        case OPTION:
-          if (!Arrays.asList(ValCmd.XREF, ValCmd.NOXREF, ValCmd.GEN, ValCmd.NOGEN, ValCmd.COMMA, ValCmd.PERIOD, ValCmd.JOB,     
-              ValCmd.SYSVAL,  ValCmd.SECLVL,  ValCmd.NOSECLVL,ValCmd.SEQSRC,  ValCmd.NOSEQSRC, ValCmd.EVENTF,     
-              ValCmd.NOEVENTF,  ValCmd.CVTDT, ValCmd.NOCVTDT,  ValCmd.SQL, ValCmd.SYS, ValCmd.OPTLOB,    
-              ValCmd.NOOPTLOB,  ValCmd.NOEXTIND,  ValCmd.EXTIND,    ValCmd.SYSTIME, ValCmd.NOSYSTIME).contains(valOption))
-            return false;
-          break;
-
-        case DBGVIEW:
-          if (!Arrays.asList(ValCmd.NONE, ValCmd.SOURCE, ValCmd.STMT, ValCmd.LIST).contains(valOption))
-            return false;
-          break;
-      
-        default:
-          return true;
-      }
-    }
-
-    if (cmd == CompCmd.CRTBNDCL){
-      switch (param) {
-        case OPTIMIZE:
-          if (!Arrays.asList(ValCmd.NONE, ValCmd.BASIC, ValCmd.FULL).contains(valOption))
-            return false;
-          break;
-      
-        default:
-          return true;
-      }
-    }
-
-    return true;
+    java.util.EnumMap<ParamCmd, EnumSet<ValCmd>> byParam = CompilationPattern.ALLOWED_PARAM_VALUES.get(cmd);
+    if (byParam == null) return true;
+    EnumSet<ValCmd> allowed = byParam.get(param);
+    if (allowed == null) return true;
+    ValCmd valOption = ValCmd.tryParse(value);
+    return valOption == null || allowed.contains(valOption);
   }
 }

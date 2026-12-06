@@ -127,4 +127,27 @@ class ScreenRawTest {
     assertEquals("nondisplay", ScreenTools.DISPLAY.get(0x27));
     assertEquals(8, ScreenTools.SHIFT.length);
   }
+
+  @Test
+  void closeDoesNotBlockOnScreenMonitor() throws Exception {
+    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+    try (ServerSocket host = new ServerSocket(0)) {
+      java.util.concurrent.Future<?> server = pool.submit(() -> {
+        try (Socket client = host.accept()) {
+          OutputStream out = client.getOutputStream();
+          out.write(framed(SCREEN));
+          out.flush();
+          client.getInputStream().read();
+        } catch (Exception ignored) {}
+      });
+      Screen5250 screen = Screen5250.open("localhost", host.getLocalPort(), false, 37, null, 10);
+      synchronized (screen) {
+        java.util.concurrent.Future<?> closer = pool.submit(screen::close);
+        closer.get(2, TimeUnit.SECONDS);
+      }
+      server.get(2, TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+  }
 }

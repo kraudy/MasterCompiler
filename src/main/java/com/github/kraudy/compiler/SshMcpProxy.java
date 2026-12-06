@@ -64,7 +64,7 @@ public class SshMcpProxy {
   static final int TAR_FROM = 10;  // changed files from which one tar beats file by file
 
   private final ArgParser parser;
-  private final ObjectMapper mapper = new ObjectMapper();
+  private final ObjectMapper mapper = Mappers.json();
   private PrintStream protocolOut;
   private volatile SshTarget ssh;
   private volatile File project;  // null until open_project when the server started with none
@@ -169,32 +169,31 @@ public class SshMcpProxy {
       if (SignOnBudget.isAnswerId(request)) continue;  // only this server answers MC's sign-on requests
       JsonNode id = request.get("id");
       if (id == null) continue;  // notifications: the remote server ignores them as well
-      String called = "tools/call".equals(request.path("method").asText("")) ? request.path("params").path("name").asText("") : "";
+      String method = request.path("method").asText("");
+      JsonNode reqParams = request.path("params");
+      String tool = "tools/call".equals(method) ? reqParams.path("name").asText("") : "";
       /* open_project after the calls already queued, so none of them meets a half-changed project */
-      if (called.equals("open_project")) {
+      if (tool.equals("open_project")) {
         String open = line;
         calls.execute(() -> openProject(open));
         continue;
       }
-      JsonNode result = local.localResult(request.path("method").asText(""), request.path("params"));
+      JsonNode result = local.localResult(method, reqParams);
       /* status before MC runs on the IBM i: answered here, with the stage it is at; with wait: true it is queued
          like any call, which waits for the start-up (or fails with it) */
-      if (result == null && "tools/call".equals(request.path("method").asText(""))
-          && "status".equals(request.path("params").path("name").asText(""))
-          && !request.path("params").path("arguments").path("wait").asBoolean(false)
+      if (result == null && "status".equals(tool)
+          && !reqParams.path("arguments").path("wait").asBoolean(false)
           && !session.usable()) {
         sendResult(id, statusHere());
         continue;
       }
-      if ("tools/call".equals(request.path("method").asText(""))
-          && "status".equals(request.path("params").path("name").asText(""))) {
+      if ("status".equals(tool)) {
         pendingStatus.add(id.toString());
       }
       if (result != null) {
         sendResult(id, result);
         continue;
       }
-      String tool = "tools/call".equals(request.path("method").asText("")) ? request.path("params").path("name").asText("") : "";
       /* build_status, whats_running, cancel: straight to the IBM i, never behind a sync or another call */
       if (McpServer.NEVER_QUEUED.contains(tool)) {
         Session s = session;
@@ -205,7 +204,7 @@ public class SshMcpProxy {
           continue;
         }
         if (tool.equals("cancel") && queuedBuilds.get() > 0 && remoteBuild == null) {
-          boolean confirm = request.path("params").path("arguments").path("confirm").asBoolean(false);
+          boolean confirm = reqParams.path("arguments").path("confirm").asBoolean(false);
           if (confirm) dropQueuedBuilds = true;
           ObjectNode answer = mapper.createObjectNode();
           answer.putArray("content").addObject().put("type", "text").put("text", confirm
@@ -838,9 +837,15 @@ public class SshMcpProxy {
   private final Map<String, CompletableFuture<JsonNode>> ownCalls = new java.util.concurrent.ConcurrentHashMap<String, CompletableFuture<JsonNode>>();
   private final java.util.concurrent.atomic.AtomicInteger ownIds = new java.util.concurrent.atomic.AtomicInteger();
 
-  private final Set<String> finishedBuilds = java.util.concurrent.ConcurrentHashMap.newKeySet();
+  private final Set<String> finishedBuilds = java.util.Collections.newSetFromMap(
+      java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, Boolean>(64, 0.75f, false) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) { return size() > 64; }
+      }));
   /* buildId -> its screenSession line: every answer about that build carries it (also after this server's own probe) */
-  private final Map<String, String> screenHints = new java.util.concurrent.ConcurrentHashMap<String, String>();
+  private final Map<String, String> screenHints = java.util.Collections.synchronizedMap(
+      new java.util.LinkedHashMap<String, String>(64, 0.75f, false) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, String> eldest) { return size() > 64; }
+      });
 
   /* A build or build_status answer: its screenSession line, from this PC where the 5250 session runs */
   String withScreenHint(String line) {
@@ -1252,7 +1257,7 @@ public class SshMcpProxy {
           ssh.execQuiet("rm -f " + SshTarget.quote(copy));
         }
       }
-      text = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT).writeValueAsString(done);
+      text = Mappers.prettyJson().writeValueAsString(done);
     } catch (ExecutionException e) {
       text = "Could not start MasterCompiler on the IBM i (stage " + stage + "): " + e.getCause().getMessage() + ". The next call tries again.";
       error = true;
@@ -1272,7 +1277,7 @@ public class SshMcpProxy {
     boolean error = false;
     try {
       connected();  // signed on (or refused) first
-      text = new ObjectMapper().enable(com.fasterxml.jackson.databind.SerializationFeature.INDENT_OUTPUT)
+      text = Mappers.prettyJson()
           .writeValueAsString(FileUpload.handle(args, project, FileUpload.over(ssh)));
     } catch (ExecutionException e) {
       text = "Could not start MasterCompiler on the IBM i (stage " + stage + "): " + e.getCause().getMessage() + ". The next call tries again.";
@@ -1788,6 +1793,11 @@ public class SshMcpProxy {
     return kept;
   }
 
+  private static final String[] SECRET_EXTENSIONS = { ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".ppk" };
+  private static final Pattern SHA256_HEX = Pattern.compile("\\b([0-9a-fA-F]{64})\\b");
+  private static final Pattern JAVA_VERSION = Pattern.compile("version \"(\\d+)(?:\\.(\\d+))?");
+  private static final java.security.SecureRandom SECURE_RANDOM = new java.security.SecureRandom();
+
   /* .env and .env.*, SSH keys, certificates, credentials files, and the .mc / .ssh / .gnupg folders */
   static boolean isSecret(String rel) {
     String[] parts = rel.replace('\\', '/').split("/");
@@ -1798,7 +1808,7 @@ public class SshMcpProxy {
     if (name.equals(".env") || name.startsWith(".env.") || name.equals(".netrc") || name.equals("known_hosts")
         || name.startsWith("id_rsa") || name.startsWith("id_dsa") || name.startsWith("id_ecdsa")
         || name.startsWith("id_ed25519") || name.startsWith("mc_ibmi_")) return true;
-    for (String extension : new String[] { ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".ppk" }) {
+    for (String extension : SECRET_EXTENSIONS) {
       if (name.endsWith(extension)) return true;
     }
     return false;
@@ -1919,11 +1929,10 @@ public class SshMcpProxy {
   /* SHA-256 of a file on the IBM i (sha256sum, else PASE's csum); null when neither can run */
   static String remoteSha256(SshTarget ssh, String path) {
     String quoted = SshTarget.quote(path);
-    java.util.regex.Pattern hex = java.util.regex.Pattern.compile("\\b([0-9a-fA-F]{64})\\b");
     for (String command : new String[] { "sha256sum " + quoted, "/QOpenSys/pkgs/bin/sha256sum " + quoted,
         "/QOpenSys/usr/bin/csum -h SHA256 " + quoted }) {
       String out = ssh.execQuiet(command);
-      java.util.regex.Matcher found = out == null ? null : hex.matcher(out);
+      java.util.regex.Matcher found = out == null ? null : SHA256_HEX.matcher(out);
       if (found != null && found.find()) return found.group(1).toLowerCase(java.util.Locale.ROOT);
     }
     return null;
@@ -1936,12 +1945,11 @@ public class SshMcpProxy {
   /* MC is compiled for Java 8: say clearly when java is missing or older on the IBM i; returns its version line */
   static String checkRemoteJava(SshTarget ssh) {
     String javaCommand = env("MC_REMOTE_JAVA", REMOTE_JAVA);
-    java.util.regex.Pattern version = java.util.regex.Pattern.compile("version \"(\\d+)(?:\\.(\\d+))?");
     String out = null;
     java.util.regex.Matcher found = null;
     for (int attempt = 1; attempt <= JAVA_TRIES; attempt++) {
       out = ssh.execQuiet(javaCommand + " -version");
-      found = out == null ? null : version.matcher(out);
+      found = out == null ? null : JAVA_VERSION.matcher(out);
       if (found != null && found.find()) break;
       found = null;
       if (attempt < JAVA_TRIES) {
@@ -2050,9 +2058,20 @@ public class SshMcpProxy {
     }
   }
 
+  private File cachedProjectRef;
+  private String cachedProjectRoot;
+
   /* Path relative to the project with "/" separators, or null when outside it */
   String relative(File file) throws Exception {
-    String root = project.getCanonicalPath() + File.separator;
+    File p = project;
+    String root;
+    if (p == cachedProjectRef && cachedProjectRoot != null) {
+      root = cachedProjectRoot;
+    } else {
+      root = p.getCanonicalPath() + File.separator;
+      cachedProjectRef = p;
+      cachedProjectRoot = root;
+    }
     String path = file.getCanonicalPath();
     return path.startsWith(root) ? path.substring(root.length()).replace(File.separatorChar, '/') : null;
   }
@@ -2103,29 +2122,17 @@ public class SshMcpProxy {
   }
 
   private static String sha256(File file) throws Exception {
-    MessageDigest digest = MessageDigest.getInstance("SHA-256");
-    try (InputStream in = new FileInputStream(file)) {
-      byte[] buffer = new byte[8192];
-      int read;
-      while ((read = in.read(buffer)) != -1) digest.update(buffer, 0, read);
-    }
-    StringBuilder hex = new StringBuilder();
-    for (byte b : digest.digest()) hex.append(String.format("%02x", b));
-    return hex.toString();
+    return Utilities.sha256Hex(file);
   }
 
   private static String randomHex(int bytes) {
     byte[] random = new byte[bytes];
-    new java.security.SecureRandom().nextBytes(random);
-    StringBuilder hex = new StringBuilder();
-    for (byte b : random) hex.append(String.format("%02x", b));
-    return hex.toString();
+    SECURE_RANDOM.nextBytes(random);
+    return Utilities.hexLower(random);
   }
 
   private static String sha256(byte[] data) throws Exception {
-    StringBuilder hex = new StringBuilder();
-    for (byte b : MessageDigest.getInstance("SHA-256").digest(data)) hex.append(String.format("%02x", b));
-    return hex.toString();
+    return Utilities.sha256Hex(data);
   }
 
   private static String required(String name) {

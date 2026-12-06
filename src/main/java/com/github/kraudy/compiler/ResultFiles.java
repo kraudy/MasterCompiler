@@ -17,7 +17,6 @@ import java.util.regex.Pattern;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
@@ -33,7 +32,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  * The tool answer keeps only the file, the counts and the first rows.
  */
 final class ResultFiles {
-  private static final ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+  private static final ObjectMapper mapper = Mappers.prettyJson();
   private static final int ROWS_PER_INSERT = 100;
   private static final int ROWS_IN_ANSWER = 5;
   private static final Pattern ONLY_TABLE = Pattern.compile(

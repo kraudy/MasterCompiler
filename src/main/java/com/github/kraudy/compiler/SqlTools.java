@@ -42,7 +42,7 @@ final class SqlTools {
   static final int MAX_VALUE_CHARS = 500;
   private static final int TIMEOUT_SECONDS = 60;
 
-  private final ObjectMapper mapper = new ObjectMapper();
+  private final ObjectMapper mapper = Mappers.json();
   private final int rowCap;            // a read-only connection's maxRows (0: MAX_ROWS)
   private final List<String> mask;     // its maskColumns: values shown as MASKED
   private final List<String> allowed;  // its libraries: the only ones read (null: the build system, any)
@@ -107,11 +107,14 @@ final class SqlTools {
   static final String MASKED = "(masked)";
   /* Catalogs any connection may read besides its own libraries */
   static final List<String> CATALOGS = java.util.Arrays.asList("QSYS2", "SYSIBM", "SYSIBMADM", "SYSTOOLS", "QSYS");
+  private static final java.util.Set<String> CATALOG_SET = new java.util.HashSet<String>(CATALOGS);
   private static final String SQL_NAME = "[A-Z$#@][A-Z0-9_$#@]*";
   private static final Pattern SLASH_QUALIFIED = Pattern.compile("(?<![A-Z0-9_$#@])(" + SQL_NAME + ")/[A-Z$#@\"]",
       Pattern.CASE_INSENSITIVE);
   private static final Pattern DOT_QUALIFIED = Pattern.compile("\\b(?:(?:FROM|JOIN)\\s+|TABLE\\s*\\(\\s*)(" + SQL_NAME
       + ")\\s*\\.\\s*[A-Z$#@\"]", Pattern.CASE_INSENSITIVE);
+  private static final Pattern[] QUALIFIED_PATTERNS = { SLASH_QUALIFIED, DOT_QUALIFIED };
+  private static final Pattern FROM_KEYWORD = Pattern.compile("\\bFROM\\b", Pattern.CASE_INSENSITIVE);
 
   /*
    * A read-only connection reads only its libraries (and the catalogs): LIB/NAME anywhere, LIB.NAME after
@@ -121,11 +124,11 @@ final class SqlTools {
   static void checkLibraries(String sql, List<String> allowed) {
     String text = namesOnly(sql);
     List<String> refused = new ArrayList<String>();
-    for (Pattern p : new Pattern[] { SLASH_QUALIFIED, DOT_QUALIFIED }) {
+    for (Pattern p : QUALIFIED_PATTERNS) {
       java.util.regex.Matcher m = p.matcher(text);
       while (m.find()) {
         String lib = m.group(1).toUpperCase(Locale.ROOT);
-        if (!allowed.contains(lib) && !CATALOGS.contains(lib) && !refused.contains(lib)) refused.add(lib);
+        if (!allowed.contains(lib) && !CATALOG_SET.contains(lib) && !refused.contains(lib)) refused.add(lib);
       }
     }
     if (!refused.isEmpty()) {
@@ -149,10 +152,14 @@ final class SqlTools {
    * no names at all) the text checks above still apply.
    */
   void checkWithDb2(Connection connection, String statement) throws SQLException {
+    checkWithDb2(connection, statement, this.allowed);
+  }
+
+  private void checkWithDb2(Connection connection, String statement, List<String> allowedLibs) throws SQLException {
     if (DATA_CHANGE.matcher(outsideQuotes(statement)).find()) {
       throw new IllegalArgumentException("The query changes data (FINAL / NEW / OLD TABLE): the sql tool only reads");
     }
-    if (allowed != null) checkLibraries(statement, allowed);
+    if (allowedLibs != null) checkLibraries(statement, allowedLibs);
     List<String> refused = new ArrayList<String>();
     PreparedStatement stmt;
     try {
@@ -173,11 +180,11 @@ final class SqlTools {
             throw new IllegalArgumentException("The query changes data (" + type + " " + rs.getString(3) + "): the sql tool only reads");
           }
           String schema = rs.getString(2);
-          if (allowed == null || schema == null) continue;  // unqualified: the connection's library list, its libraries
+          if (allowedLibs == null || schema == null) continue;  // unqualified: the connection's library list, its libraries
           schema = schema.trim().toUpperCase(Locale.ROOT);
-          if (!allowed.contains(schema) && !CATALOGS.contains(schema) && !refused.contains(schema)) refused.add(schema);
+          if (!allowedLibs.contains(schema) && !CATALOG_SET.contains(schema) && !refused.contains(schema)) refused.add(schema);
         }
-        if (!parsed && allowed != null && Pattern.compile("\\bFROM\\b", Pattern.CASE_INSENSITIVE).matcher(namesOnly(statement)).find()) {
+        if (!parsed && allowedLibs != null && FROM_KEYWORD.matcher(namesOnly(statement)).find()) {
           throw new IllegalArgumentException("Db2 could not check which libraries this query reads (QSYS2.PARSE_STATEMENT "
               + "returned nothing: usually a syntax error), so it does not run on a read-only connection. Check the statement");
         }
@@ -186,7 +193,7 @@ final class SqlTools {
       stmt.close();
     }
     if (!refused.isEmpty()) {
-      throw new IllegalArgumentException("This connection reads only " + allowed + " (and the catalogs " + CATALOGS
+      throw new IllegalArgumentException("This connection reads only " + allowedLibs + " (and the catalogs " + CATALOGS
           + "), not " + refused);
     }
   }
@@ -381,12 +388,15 @@ final class SqlTools {
         ResultSetMetaData meta = rs.getMetaData();
         int shown = Math.min(columns, meta.getColumnCount());
         ArrayNode names = result.putArray("columns");
+        String[] colLabels = new String[shown + 1];
         boolean[] masked = new boolean[shown + 1];
         for (int c = 1; c <= shown; c++) {
-          names.add(meta.getColumnLabel(c));
-          masked[c] = mask.contains(meta.getColumnLabel(c).toUpperCase(Locale.ROOT))
+          String label = meta.getColumnLabel(c);
+          colLabels[c] = label;
+          names.add(label);
+          masked[c] = mask.contains(label.toUpperCase(Locale.ROOT))
               || mask.contains(String.valueOf(meta.getColumnName(c)).toUpperCase(Locale.ROOT));
-          if (masked[c]) result.withArray("maskedColumns").add(meta.getColumnLabel(c));
+          if (masked[c]) result.withArray("maskedColumns").add(label);
         }
         if (shown < meta.getColumnCount()) {
           result.put("columnsOmitted", meta.getColumnCount() - shown);
@@ -408,10 +418,10 @@ final class SqlTools {
             if (value == null) row.addNull();
             else if (masked[c]) row.add(MASKED);
             else {
-              value = value.replaceAll("\\s+$", "");
+              value = Utilities.rtrimWhitespace(value);
               if (value.length() > MAX_VALUE_CHARS) {
                 /* said in the answer, as omittedColumns says it for columns: a cut value is never taken for the whole */
-                result.withArray("cutValues").addObject().put("row", count + 1).put("column", meta.getColumnLabel(c))
+                result.withArray("cutValues").addObject().put("row", count + 1).put("column", colLabels[c])
                     .put("length", value.length());
                 value = value.substring(0, MAX_VALUE_CHARS) + "...";
               }
@@ -488,17 +498,21 @@ final class SqlTools {
       try (ResultSet rs = stmt.executeQuery(statement)) {
         ResultSetMetaData meta = rs.getMetaData();
         int n = meta.getColumnCount();
+        int[] colTypes = new int[n + 1];
         boolean[] masked = new boolean[n + 1];
         ArrayNode cols = result.putArray("columns");
         for (int c = 1; c <= n; c++) {
           ObjectNode col = cols.addObject();
-          col.put("name", meta.getColumnLabel(c));
-          col.put("jdbcType", meta.getColumnType(c));
+          String colLabel = meta.getColumnLabel(c);
+          int jdbcType = meta.getColumnType(c);
+          colTypes[c] = jdbcType;
+          col.put("name", colLabel);
+          col.put("jdbcType", jdbcType);
           col.put("typeName", meta.getColumnTypeName(c));
-          String label = meta.getColumnLabel(c).toUpperCase(Locale.ROOT);
+          String label = colLabel.toUpperCase(Locale.ROOT);
           masked[c] = mask.contains(label) && !replace.containsKey(label);
           if (generated.containsKey(label) && !replace.containsKey(label)) col.put("generated", generated.get(label));
-          if (masked[c]) result.withArray("maskedColumns").add(meta.getColumnLabel(c));
+          if (masked[c]) result.withArray("maskedColumns").add(colLabel);
         }
         ArrayNode data = result.putArray("rows");
         boolean more = false;
@@ -509,17 +523,7 @@ final class SqlTools {
           }
           ArrayNode row = data.addArray();
           for (int c = 1; c <= n; c++) {
-            int t = meta.getColumnType(c);
-            if (t == java.sql.Types.BINARY || t == java.sql.Types.VARBINARY || t == java.sql.Types.LONGVARBINARY || t == java.sql.Types.BLOB) {
-              byte[] bytes = rs.getBytes(c);
-              if (bytes == null) row.addNull();
-              else row.add(masked[c] ? MASKED : hex(bytes));
-              continue;
-            }
-            String value = rs.getString(c);
-            if (value == null) row.addNull();
-            else if (masked[c]) row.add(MASKED);
-            else row.add(t == java.sql.Types.CHAR || t == java.sql.Types.NCHAR ? value.replaceAll("\\s+$", "") : value);
+            appendTypedCell(rs, c, colTypes[c], masked[c], row);
           }
         }
         result.put("rowCount", data.size());
@@ -1026,7 +1030,7 @@ final class SqlTools {
 
   /* Both systems' objectInfo side by side, with what differs */
   static ObjectNode compare(String buildName, JsonNode build, String otherName, JsonNode other) {
-    ObjectMapper mapper = new ObjectMapper();
+    ObjectMapper mapper = Mappers.json();
     ObjectNode result = mapper.createObjectNode();
     ArrayNode differences = mapper.createArrayNode();
     java.util.Map<String, JsonNode> buildByType = byType(build), otherByType = byType(other);
@@ -1142,7 +1146,7 @@ final class SqlTools {
     String statement = "SELECT " + String.join(", ", select) + " FROM " + lib + "/" + name
         + (where != null && !where.trim().isEmpty() ? " WHERE " + where : "");
     checkReadOnly(statement);
-    new SqlTools(rowCap, mask, allowed).checkWithDb2(connection, statement);
+    checkWithDb2(connection, statement, allowed);
 
     int cap = Math.max(1, Math.min(maxRows > 0 ? maxRows : MAX_ROWS, rowCap > 0 ? rowCap : MAX_ROWS));
     ObjectNode result = mapper.createObjectNode();
@@ -1154,11 +1158,14 @@ final class SqlTools {
       try (ResultSet rs = stmt.executeQuery(statement)) {
         ResultSetMetaData meta = rs.getMetaData();
         int n = meta.getColumnCount();
+        int[] colTypes = new int[n + 1];
         ArrayNode cols = result.putArray("columns");
         for (int c = 1; c <= n; c++) {
           ObjectNode col = cols.addObject();
+          int jdbcType = meta.getColumnType(c);
+          colTypes[c] = jdbcType;
           col.put("name", meta.getColumnLabel(c).toUpperCase(Locale.ROOT));
-          col.put("jdbcType", meta.getColumnType(c));
+          col.put("jdbcType", jdbcType);
           col.put("typeName", meta.getColumnTypeName(c));
         }
         ArrayNode data = result.putArray("rows");
@@ -1168,16 +1175,7 @@ final class SqlTools {
           }
           ArrayNode row = data.addArray();
           for (int c = 1; c <= n; c++) {
-            int t = meta.getColumnType(c);
-            if (t == java.sql.Types.BINARY || t == java.sql.Types.VARBINARY || t == java.sql.Types.LONGVARBINARY || t == java.sql.Types.BLOB) {
-              byte[] bytes = rs.getBytes(c);
-              if (bytes == null) row.addNull();
-              else row.add(hex(bytes));
-              continue;
-            }
-            String value = rs.getString(c);
-            if (value == null) row.addNull();
-            else row.add(t == java.sql.Types.CHAR || t == java.sql.Types.NCHAR ? value.replaceAll("\\s+$", "") : value);
+            appendTypedCell(rs, c, colTypes[c], false, row);
           }
         }
         result.put("rowCount", data.size());
@@ -1187,10 +1185,24 @@ final class SqlTools {
     return result;
   }
 
+  private static void appendTypedCell(ResultSet rs, int colIndex, int jdbcType, boolean masked, ArrayNode row)
+      throws SQLException {
+    if (jdbcType == java.sql.Types.BINARY || jdbcType == java.sql.Types.VARBINARY
+        || jdbcType == java.sql.Types.LONGVARBINARY || jdbcType == java.sql.Types.BLOB) {
+      byte[] bytes = rs.getBytes(colIndex);
+      if (bytes == null) row.addNull();
+      else row.add(masked ? MASKED : hex(bytes));
+      return;
+    }
+    String value = rs.getString(colIndex);
+    if (value == null) row.addNull();
+    else if (masked) row.add(MASKED);
+    else row.add(jdbcType == java.sql.Types.CHAR || jdbcType == java.sql.Types.NCHAR
+        ? Utilities.rtrimWhitespace(value) : value);
+  }
+
   static String hex(byte[] bytes) {
-    StringBuilder out = new StringBuilder();
-    for (byte b : bytes) out.append(String.format("%02X", b));
-    return out.toString();
+    return Utilities.hexUpper(bytes);
   }
 
   static byte[] unhex(String text) {

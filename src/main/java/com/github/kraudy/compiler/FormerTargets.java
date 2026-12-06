@@ -13,7 +13,6 @@ import org.slf4j.LoggerFactory;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /*
@@ -23,7 +22,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  */
 final class FormerTargets {
   private static final Logger logger = LoggerFactory.getLogger(FormerTargets.class);
-  private static final ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+  private static final ObjectMapper mapper = Mappers.prettyJson();
   static final String FILE = ".mc/built-objects.json";
 
   private FormerTargets() {}

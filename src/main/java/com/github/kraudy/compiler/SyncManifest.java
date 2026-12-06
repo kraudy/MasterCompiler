@@ -9,7 +9,6 @@ import org.slf4j.LoggerFactory;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /*
@@ -19,7 +18,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  */
 final class SyncManifest {
   private static final Logger logger = LoggerFactory.getLogger(SyncManifest.class);
-  private static final ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+  private static final ObjectMapper mapper = Mappers.prettyJson();
   static final long HASH_UP_TO = 1024 * 1024;
 
   private final File file;

@@ -19,7 +19,6 @@ import org.slf4j.LoggerFactory;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
@@ -32,7 +31,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  */
 final class ScreenTools {
   private static final Logger logger = LoggerFactory.getLogger(ScreenTools.class);
-  private static final ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+  private static final ObjectMapper mapper = Mappers.prettyJson();
   static final List<String> TOOLS = java.util.Arrays.asList("screen_open", "screen", "screen_send", "screen_close");
 
   private static volatile Screen5250 session;
@@ -560,7 +559,8 @@ final class ScreenTools {
     else codeRefusedHere.put(target.key(), when);
     try {
       File file = codeRefusedFile();
-      ObjectNode all = file.isFile() && mapper.readTree(file).isObject() ? (ObjectNode) mapper.readTree(file) : mapper.createObjectNode();
+      JsonNode existing = file.isFile() ? mapper.readTree(file) : null;
+      ObjectNode all = existing != null && existing.isObject() ? (ObjectNode) existing : mapper.createObjectNode();
       if (when == null) all.remove(target.key());
       else all.put(target.key(), when);
       file.getParentFile().mkdirs();
@@ -583,9 +583,16 @@ final class ScreenTools {
 
   /* A hidden field's value from the user (SecretPrompt), typed here; never logged, returned or kept */
   private static void askUser(Screen5250 screen, Screen5250.Field f, int number, String title) throws Exception {
+    Screen5250.Snapshot snap = screen.snapshot();
     String label = "";
-    for (JsonNode o : view(screen).path("fields")) {
-      if (o.path("field").asInt() == number) label = o.path("label").asText("");
+    int previousEnd = 0;
+    for (int n = 0; n < snap.fields.size(); n++) {
+      Screen5250.Field cur = snap.fields.get(n);
+      if (n + 1 == number) {
+        label = label(snap.lines, cur, snap.cols, previousEnd);
+        break;
+      }
+      previousEnd = cur.start + cur.length;
     }
     String what = label.isEmpty() ? "the hidden field " + number : label;
     char[] value = SecretPrompt.ask(title, what, f.length);
@@ -900,24 +907,24 @@ final class ScreenTools {
 
   /* The screen for the agent: numbered lines, cursor, input fields with a label, and whether input is expected */
   private static ObjectNode view(Screen5250 screen) {
-    if (screen == session) writeWatchText(text(screen));
+    Screen5250.Snapshot snap = screen.snapshot();
+    if (screen == session) writeWatchText(text(snap));
     ObjectNode v = mapper.createObjectNode();
-    List<String> lines = screen.lines();
-    int cols = screen.cols();
+    List<String> lines = snap.lines;
+    int cols = snap.cols;
     if (!rebuiltSinceOpen.isEmpty()) v.put("rebuiltObjects", String.join(", ", rebuiltSinceOpen) + REBUILT_NOTE);
-    v.put("state", screen.closed() ? "closed: " + screen.closedBy()
-        : screen.inputError() ? "input error (the bottom line says why; the next screen_send resets it)"
-        : screen.waitingForInput() ? "waiting for input" : "busy");
+    v.put("state", snap.closedBy != null ? "closed: " + snap.closedBy
+        : snap.inputError ? "input error (the bottom line says why; the next screen_send resets it)"
+        : snap.waitingForInput ? "waiting for input" : "busy");
     ArrayNode text = v.putArray("screen");
     for (int r = 0; r < lines.size(); r++) text.add(String.format("%02d %s", r + 1, rtrim(lines.get(r))));
     ObjectNode cursor = v.putObject("cursor");
-    cursor.put("row", screen.cursor() / cols + 1);
-    cursor.put("col", screen.cursor() % cols + 1);
+    cursor.put("row", snap.cursor / cols + 1);
+    cursor.put("col", snap.cursor % cols + 1);
     ArrayNode fields = v.putArray("fields");
-    List<Screen5250.Field> input = screen.inputFields();
     int previousEnd = 0;
-    for (int n = 0; n < input.size(); n++) {
-      Screen5250.Field f = input.get(n);
+    for (int n = 0; n < snap.fields.size(); n++) {
+      Screen5250.Field f = snap.fields.get(n);
       ObjectNode o = fields.addObject();
       o.put("field", n + 1);
       o.put("row", f.start / cols + 1);
@@ -926,12 +933,15 @@ final class ScreenTools {
       String label = label(lines, f, cols, previousEnd);
       if (!label.isEmpty()) o.put("label", label);
       if (f.hidden()) o.put("hidden", true);
-      else o.put("value", rtrim(screen.value(f)));
+      else o.put("value", rtrim(snap.values.get(n)));
       if (f.numeric()) o.put("numeric", true);
       previousEnd = f.start + f.length;
     }
     return v;
   }
+
+  private static final Pattern LABEL_TRAILING = Pattern.compile("[ .:]+$");
+  private static final Pattern LABEL_GAP = Pattern.compile("^.*\\s{3,}");
 
   /* Text before the field on its row, after the previous field: its prompt, without the dot leaders */
   private static String label(List<String> lines, Screen5250.Field f, int cols, int previousEnd) {
@@ -940,23 +950,27 @@ final class ScreenTools {
     if (from >= f.attrPos) return "";
     String line = lines.get(row);
     String s = line.substring(from - row * cols, f.attrPos - row * cols);
-    return s.replaceAll("[ .:]+$", "").replaceAll("^.*\\s{3,}", "").trim();
+    return LABEL_GAP.matcher(LABEL_TRAILING.matcher(s).replaceAll("")).replaceAll("").trim();
   }
 
   /* .mc/screen.txt: the latest screen, for the user to watch in VS Code */
   private static void writeWatch() {
     Screen5250 screen = session;  // not under the tools' lock: a tool may be waiting for this very screen
     if (screen == null) return;
-    writeWatchText(text(screen));
+    writeWatchText(text(screen.snapshot()));
   }
 
   private static String text(Screen5250 screen) {
+    return text(screen.snapshot());
+  }
+
+  private static String text(Screen5250.Snapshot snap) {
     StringBuilder s = new StringBuilder();
-    List<String> lines = screen.lines();
-    int cols = screen.cols();
+    List<String> lines = snap.lines;
+    int cols = snap.cols;
     s.append("MasterCompiler 5250 · ").append(LocalTime.now().withNano(0))
-        .append(screen.waitingForInput() ? " · waiting for input" : " · busy")
-        .append(" · cursor ").append(screen.cursor() / cols + 1).append(',').append(screen.cursor() % cols + 1).append('\n');
+        .append(snap.waitingForInput ? " · waiting for input" : " · busy")
+        .append(" · cursor ").append(snap.cursor / cols + 1).append(',').append(snap.cursor % cols + 1).append('\n');
     s.append("   +").append(repeat('-', cols)).append("+\n");
     for (int r = 0; r < lines.size(); r++) s.append(String.format("%02d |%s|%n", r + 1, lines.get(r)));
     s.append("   +").append(repeat('-', cols)).append("+\n");

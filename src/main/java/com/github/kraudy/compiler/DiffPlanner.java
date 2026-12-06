@@ -4,8 +4,10 @@ import java.sql.SQLException;
 import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -28,8 +30,8 @@ public final class DiffPlanner {
   static Set<TargetKey> undeployed(BuildSpec spec, Set<TargetKey> rebuild, Set<TargetKey> seeds, Presence presence)
       throws SQLException {
     Set<TargetKey> missing = new HashSet<TargetKey>();
-    for (TargetKey key : spec.targets.keySet()) {
-      if (!rebuild.contains(key) || seeds.contains(key)) continue;
+    for (TargetKey key : rebuild) {
+      if (seeds.contains(key)) continue;
       if (!ObjectDescriptor.PRESENCE_CHECKED.contains(key.getObjectTypeEnum())) continue;
       if (!presence.in(key)) missing.add(key);
     }
@@ -41,12 +43,13 @@ public final class DiffPlanner {
       return Collections.emptySet();
     }
 
+    Map<TargetKey, TargetKey> canonical = canonicalMap(spec);
     Set<TargetKey> rebuild = new LinkedHashSet<TargetKey>();
     Deque<TargetKey> queue = new ArrayDeque<TargetKey>();
 
     for (TargetKey seed : seeds) {
       if (seed == null) continue;
-      TargetKey node = resolve(spec, seed);
+      TargetKey node = canonical.getOrDefault(seed, seed);
       if (rebuild.add(node)) {
         queue.add(node);
       }
@@ -56,7 +59,7 @@ public final class DiffPlanner {
       TargetKey node = queue.removeFirst();
       for (TargetKey father : node.getFathersList()) {
         if (father == null) continue;
-        TargetKey canon = resolve(spec, father);
+        TargetKey canon = canonical.getOrDefault(father, father);
         if (rebuild.add(canon)) {
           queue.add(canon);
         }
@@ -66,14 +69,18 @@ public final class DiffPlanner {
     return rebuild;
   }
 
-  private static TargetKey resolve(BuildSpec spec, TargetKey key) {
-    if (spec == null || spec.targets == null) return key;
-    if (spec.targets.containsKey(key)) {
+  private static Map<TargetKey, TargetKey> canonicalMap(BuildSpec spec) {
+    if (spec == null) return Collections.emptyMap();
+    int size = (spec.targets != null ? spec.targets.size() : 0) + spec.getTargetsList().size();
+    Map<TargetKey, TargetKey> map = new HashMap<TargetKey, TargetKey>(Math.max(16, size * 2));
+    for (TargetKey t : spec.getTargetsList()) {
+      if (t != null) map.put(t, t);
+    }
+    if (spec.targets != null) {
       for (TargetKey t : spec.targets.keySet()) {
-        if (key.equals(t)) return t;
+        if (t != null) map.put(t, t);
       }
     }
-    TargetKey fromList = spec.getTargetKey(key);
-    return fromList != null ? fromList : key;
+    return map;
   }
 }

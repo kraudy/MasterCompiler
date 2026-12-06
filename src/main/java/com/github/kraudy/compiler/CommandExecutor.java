@@ -475,6 +475,9 @@ public class CommandExecutor {
     return getJoblogMessages(since, null);
   }
 
+  private static final java.time.format.DateTimeFormatter JOBLOG_TIME =
+      java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
   /* Joblog messages of this job after 'since' and up to 'until' (null: up to now) */
   public List<BuildReport.JoblogMessage> getJoblogMessages(Timestamp since, Timestamp until) {
     List<BuildReport.JoblogMessage> joblog = new ArrayList<BuildReport.JoblogMessage>();
@@ -490,16 +493,8 @@ public class CommandExecutor {
              "ORDER BY MESSAGE_TIMESTAMP ASC"
          )) {
 
-        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
-
         while (rsMessages.next()) {
-            BuildReport.JoblogMessage msg = new BuildReport.JoblogMessage();
-            msg.time = sdf.format(rsMessages.getTimestamp("MESSAGE_TIMESTAMP"));
-            msg.id = trim(rsMessages.getString("MESSAGE_ID"));
-            msg.severity = rsMessages.getInt("SEVERITY");
-            msg.text = trim(rsMessages.getString("MESSAGE_TEXT"));
-            msg.type = trim(rsMessages.getString("MESSAGE_TYPE"));
-            joblog.add(msg);
+            joblog.add(readJoblogRow(rsMessages, rsMessages.getTimestamp("MESSAGE_TIMESTAMP")));
         }
 
     } catch (SQLException e) {
@@ -510,6 +505,46 @@ public class CommandExecutor {
     return joblog;
   }
 
+  /* Single JOBLOG_INFO query for a target, partitioned into exact compile vs hook timestamp intervals */
+  void collectTargetJoblog(Timestamp since, Timestamp compileStart, Timestamp compileEnd,
+      List<BuildReport.JoblogMessage> compileOut, List<BuildReport.JoblogMessage> hooksOut) {
+    try (Statement stmt = connection.createStatement();
+         ResultSet rsMessages = stmt.executeQuery(
+             "SELECT MESSAGE_TIMESTAMP, MESSAGE_ID, SEVERITY, MESSAGE_TEXT, MESSAGE_TYPE " +
+             "FROM TABLE(QSYS2.JOBLOG_INFO('*')) " +
+             "WHERE FROM_USER = USER " +
+             "AND MESSAGE_TIMESTAMP > '" + since + "' " +
+             "AND MESSAGE_ID NOT IN (" + notReported + ") " +
+             "ORDER BY MESSAGE_TIMESTAMP ASC"
+         )) {
+
+        while (rsMessages.next()) {
+            Timestamp ts = rsMessages.getTimestamp("MESSAGE_TIMESTAMP");
+            BuildReport.JoblogMessage msg = readJoblogRow(rsMessages, ts);
+            if (ts != null && ts.compareTo(compileStart) > 0
+                && (compileEnd == null || ts.compareTo(compileEnd) <= 0)) {
+              compileOut.add(msg);
+            } else {
+              hooksOut.add(msg);
+            }
+        }
+
+    } catch (SQLException e) {
+      if (jobEnded()) return;  // the job is gone: its joblog with it
+      throw new CompilerException("Error retrieving joblog", e);
+    }
+  }
+
+  private static BuildReport.JoblogMessage readJoblogRow(ResultSet rs, Timestamp ts) throws SQLException {
+    BuildReport.JoblogMessage msg = new BuildReport.JoblogMessage();
+    msg.time = ts != null ? ts.toLocalDateTime().format(JOBLOG_TIME) : "";
+    msg.id = trim(rs.getString("MESSAGE_ID"));
+    msg.severity = rs.getInt("SEVERITY");
+    msg.text = trim(rs.getString("MESSAGE_TEXT"));
+    msg.type = trim(rs.getString("MESSAGE_TYPE"));
+    return msg;
+  }
+
   private static String trim(String value) {
     return value == null ? "" : value.trim();
   }
@@ -518,50 +553,33 @@ public class CommandExecutor {
     return CmdExecutionChain.toString();
   }
 
-  private String showCompilationSpool(Timestamp compilationTime) throws SQLException{
+  private String showCompilationSpool(Timestamp compilationTime) throws SQLException {
     StringBuilder spool = new StringBuilder();
+    boolean found = false;
 
-    /* Is there a spool file? */
-    try(Statement stmt = connection.createStatement();
-      ResultSet rsCheckSpool = stmt.executeQuery(
-      "Select SPOOLED_FILE_NAME, SPOOLED_FILE_NUMBER, QUALIFIED_JOB_NAME " +
-      "From Table ( " +
-          "QSYS2.SPOOLED_FILE_INFO( " +
-              "USER_NAME => USER , " +
-              "STARTING_TIMESTAMP => '" + compilationTime + "' " +
-              //"JOB_NAME => (VALUES QSYS2.JOB_NAME) " +
-          ") " +
-        ") " +
-        "LIMIT 1 "
-      )){
-        if (!rsCheckSpool.next()) {          
-          return spool.append("No spool found for compilation command").toString();
-        }
+    /* Single query: returns spool rows when present, empty otherwise */
+    try (Statement stmt = connection.createStatement();
+         ResultSet rsCompilationSpool = stmt.executeQuery(
+           "Select d.SPOOLED_DATA " +
+           "From Table ( " +
+               "QSYS2.SPOOLED_FILE_INFO( " +
+                   "USER_NAME => USER, " +
+                   "STARTING_TIMESTAMP => '" + compilationTime + "' " +
+               ") " +
+           ") As s " +
+           "Inner Join Table ( " +
+               "SYSTOOLS.SPOOLED_FILE_DATA( " +
+                   "JOB_NAME => s.QUALIFIED_JOB_NAME, " +
+                   "SPOOLED_FILE_NAME => s.SPOOLED_FILE_NAME, " +
+                   "SPOOLED_FILE_NUMBER => s.SPOOLED_FILE_NUMBER " +
+               ") " +
+           ") As d On 1=1"
+         )) {
+      while (rsCompilationSpool.next()) {
+        found = true;
+        spool.append(rsCompilationSpool.getString("SPOOLED_DATA").trim()).append('\n');
+      }
     }
-
-    /* Get compilation spool */
-    try(Statement stmt = connection.createStatement();
-      ResultSet rsCompilationSpool = stmt.executeQuery(
-        "Select d.SPOOLED_DATA " +
-        "From Table ( " +
-            "QSYS2.SPOOLED_FILE_INFO( " +
-                "USER_NAME => USER, " +
-                "STARTING_TIMESTAMP => '" + compilationTime + "' " +
-                //"JOB_NAME => (VALUES QSYS2.JOB_NAME)" +
-            ") " +
-        ") As s " +
-        "Inner Join Table ( " +
-            "SYSTOOLS.SPOOLED_FILE_DATA( " +
-                "JOB_NAME => s.QUALIFIED_JOB_NAME, " +
-                "SPOOLED_FILE_NAME => s.SPOOLED_FILE_NAME, " +
-                "SPOOLED_FILE_NUMBER => s.SPOOLED_FILE_NUMBER " +
-            ") " +
-        ") As d On 1=1" 
-      )){
-        while (rsCompilationSpool.next()) {
-          spool.append(rsCompilationSpool.getString("SPOOLED_DATA").trim()).append("\n");
-        }
-      return spool.toString();
-    }
+    return found ? spool.toString() : "No spool found for compilation command";
   }
 }

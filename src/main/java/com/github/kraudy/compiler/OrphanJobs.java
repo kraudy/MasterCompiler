@@ -29,7 +29,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
  */
 final class OrphanJobs {
   private static final Logger logger = LoggerFactory.getLogger(OrphanJobs.class);
-  private static final ObjectMapper mapper = new ObjectMapper();
+  private static final ObjectMapper mapper = Mappers.json();
 
   static final String SUFFIX = ".jobs";
   static final String DATABASE_JOB = "QZDASOINIT";

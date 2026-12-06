@@ -58,24 +58,23 @@ public class UtilitiesTest {
     }
   }
 
+  @Test
   void testDeserializeYaml_SourceFileWithoutLibrary() throws IOException {
-    String yamlContent = 
+    String yamlContent =
       "targets:\n" +
       "  mylib.hello.pgm.rpgle:\n" +
       "    params:\n" +
-      "      SRCFILE: source\n";
+      "      SRCFILE: qpfsrc\n";
 
-    // Create temp YAML file
     Path tempYaml = Files.createTempFile("test", ".yaml");
     Files.write(tempYaml, yamlContent.getBytes());
-      
+
     try {
       BuildSpec spec = Utilities.deserializeYaml(tempYaml.toString());
-
       TargetKey key = new TargetKey("mylib.hello.pgm.rpgle");
-      assertEquals("*LIBL/source", spec.targets.get(key).params.get(ParamCmd.SRCFILE));
+      key.putAll(spec.targets.get(key).params);
+      assertEquals("*LIBL/qpfsrc", key.get(ParamCmd.SRCFILE));
     } finally {
-      // Cleanup
       Files.deleteIfExists(tempYaml);
     }
   }
@@ -305,5 +304,14 @@ public class UtilitiesTest {
   /*
    * Negative validations
    */
+
+  @Test
+  void testRtrimWhitespaceMatchesAsciiRegexOnly() {
+    assertNull(Utilities.rtrimWhitespace(null));
+    assertEquals("ABC", Utilities.rtrimWhitespace("ABC \t\r\n\f\u000B"));
+    assertEquals("ABC\u2003", Utilities.rtrimWhitespace("ABC\u2003   "));
+    assertEquals("ABC\u3000", Utilities.rtrimWhitespace("ABC\u3000\t"));
+    assertEquals("", Utilities.rtrimWhitespace("   \t\n"));
+  }
 
 }

@@ -168,4 +168,23 @@ class QuotedValuesTest {
       assertThrows(IllegalArgumentException.class, () -> ObjectDownload.item(wrong, "--download"), wrong);
     }
   }
+
+  @Test
+  void test_Project_Names_Get_Their_Library() {
+    java.util.Map<String, String> libs = new java.util.HashMap<String, String>();
+    libs.put("MCDCALC", "*CURLIB");
+    libs.put("FVAT", "APPLIB");
+
+    assertEquals("*CURLIB/MCDCALC", MasterCompiler.qualifyNames("MCDCALC", libs));
+    assertEquals("*CURLIB/MCDCALC", MasterCompiler.qualifyNames("*LIBL/MCDCALC", libs));
+    assertEquals("*CURLIB/mcdcalc APPLIB/FVAT", MasterCompiler.qualifyNames("mcdcalc *LIBL/FVAT", libs));
+    assertEquals("*LIBL/QC2LE OTHER/MCDCALC", MasterCompiler.qualifyNames("*LIBL/QC2LE OTHER/MCDCALC", libs));
+  }
+
+  @Test
+  void test_SqlRpg_BndDir_Goes_To_CompileOpt() {
+    assertEquals("TGTCCSID(*JOB) BNDDIR(*CURLIB/MCDDEMO *LIBL/OTHER)",
+        MasterCompiler.compileOptWithBndDir("''TGTCCSID(*JOB)''", "*CURLIB/MCDDEMO OTHER"));
+    assertEquals("BNDDIR(X)", MasterCompiler.compileOptWithBndDir("BNDDIR(X)", "Y"), "kept");
+  }
 }

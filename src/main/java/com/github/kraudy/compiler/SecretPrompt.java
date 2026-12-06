@@ -30,7 +30,7 @@ import com.sun.net.httpserver.HttpServer;
  * Neither available (no desktop, no URL elicitation): refused, with why.
  */
 final class SecretPrompt {
-  private static final ObjectMapper mapper = new ObjectMapper();
+  private static final ObjectMapper mapper = Mappers.json();
   static final int WAIT_SECONDS = 300;
 
   private static volatile JsonNode capabilities = mapper.createObjectNode();

@@ -30,7 +30,7 @@ import com.ibm.as400.access.CommandCall;
 final class CallRunner {
   private static final Logger logger = LoggerFactory.getLogger(CallRunner.class);
   private static final Pattern NAME = Pattern.compile("[A-Z0-9_#@$]{1,10}");
-  private static final ObjectMapper mapper = new ObjectMapper();
+  private static final ObjectMapper mapper = Mappers.json();
   private static final int JOB_END_SECONDS = 20;
   private static final int SPOOL_SETTLE_SECONDS = 15;  // for the job's files to be complete and readable
   private static final int NO_SPOOL_SECONDS = 5;       // how long to look for a file when the job has none

@@ -30,7 +30,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  */
 final class ScreenRecording implements Screen5250.Recorder {
   private static final Logger logger = LoggerFactory.getLogger(ScreenRecording.class);
-  private static final ObjectMapper mapper = new ObjectMapper();
+  private static final ObjectMapper mapper = Mappers.json();
 
   final File file;
   private final OutputStream out;

@@ -184,6 +184,46 @@ public class SpecGeneratorTest {
         () -> gen.generate(tempDir.toString(), "curlib"));
   }
 
+  private BuildSpec scanWithDuplicates() throws Exception {
+    Path src = tempDir.resolve("QRPGLESRC");
+    Files.createDirectories(src);
+    for (String file : new String[] { "ORD.pgm.rpgle", "ORD.pgm.sqlrpgle", "INV.pgm.rpgle", "INV.pgm.sqlrpgle", "CUS.pgm.rpgle" }) {
+      Files.write(src.resolve(file), "**free\n*inlr = *on;\n".getBytes(StandardCharsets.UTF_8));
+    }
+    return new SpecGenerator(null, false, false).generate(tempDir.toString(), "curlib");
+  }
+
+  @Test
+  void duplicateSourcesAreCollectedPerObject() throws Exception {
+    BuildSpec spec = scanWithDuplicates();
+    assertEquals(2, spec.duplicateSources.size(), spec.duplicateSources.toString());
+    assertEquals(2, spec.duplicateSources.get("ORD.PGM").size());
+    assertTrue(spec.warnings.stream().noneMatch(w -> w.startsWith("Two sources build")), "not repeated in every report");
+  }
+
+  @Test
+  void duplicateSourcesAreLoggedOnceNotOnEveryScan() throws Exception {
+    BuildSpec first = scanWithDuplicates();
+    BuildSpec again = new SpecGenerator(null, false, false).generate(tempDir.toString(), "curlib");
+    assertNull(SpecGenerator.logDuplicates(first), "generate already logged them, in one line");
+    assertNull(SpecGenerator.logDuplicates(again), "a second scan logs nothing new");
+  }
+
+  @Test
+  void reportNamesOnlyDuplicatesOfObjectsItBuilt() throws Exception {
+    BuildSpec spec = scanWithDuplicates();
+    List<BuildReport.TargetResult> targets = java.util.Arrays.asList(
+        new BuildReport.TargetResult("ROBKRAUDY1.ORD.PGM.SQLRPGLE", BuildReport.BUILT),
+        new BuildReport.TargetResult("ROBKRAUDY1.ORD.PGM.RPGLE", BuildReport.BUILT),
+        new BuildReport.TargetResult("ROBKRAUDY1.INV.PGM.RPGLE", BuildReport.SKIPPED),
+        new BuildReport.TargetResult("ROBKRAUDY1.CUS.PGM.RPGLE", BuildReport.BUILT));
+    List<String> warnings = MasterCompiler.reportWarnings(spec, targets);
+    assertEquals(1, warnings.size(), warnings.toString());
+    assertTrue(warnings.get(0).startsWith("Two sources build ORD *PGM: "), warnings.get(0));
+    assertTrue(MasterCompiler.reportWarnings(spec, new java.util.ArrayList<BuildReport.TargetResult>()).isEmpty(),
+        "nothing built: no duplicate warning");
+  }
+
   private static int indexOfContaining(List<String> order, String fragment) {
     for (int i = 0; i < order.size(); i++) {
       if (order.get(i).contains(fragment)) return i;

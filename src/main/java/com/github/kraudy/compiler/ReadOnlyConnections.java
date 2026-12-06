@@ -17,7 +17,6 @@ import org.slf4j.LoggerFactory;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.jcraft.jsch.ChannelExec;
 
 /*
@@ -59,7 +58,7 @@ final class ReadOnlyConnections {
 
   /* The project's connections: build.yaml first, else mc-base.yaml; none when neither has them */
   static ReadOnlyConnections load(File project) throws Exception {
-    ObjectMapper yaml = new ObjectMapper(new YAMLFactory());
+    ObjectMapper yaml = Mappers.yaml();
     for (String name : new String[] { "build.yaml", "mc-base.yaml" }) {
       File spec = new File(project, name);
       if (!spec.isFile()) continue;
@@ -109,7 +108,7 @@ final class ReadOnlyConnections {
   }
 
   static final class Router {
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = Mappers.json();
     private final File project;
     private final boolean ssh;
     private final String connected;  // the Code for IBM i connection this server builds on (null: not known)
@@ -285,7 +284,7 @@ final class ReadOnlyConnections {
 
   /* A read-only MC on that IBM i, over SSH like the build system's */
   static final class SshBackend implements Backend {
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = Mappers.json();
     private final SshTarget ssh;
     private final ChannelExec remote;
     private final OutputStream toRemote;

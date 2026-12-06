@@ -33,4 +33,24 @@ public class SourceScannerTest {
     assertEquals("HELLO.pgm.rpgle", found.get(0).fileName);
     assertEquals("QRPGLESRC/HELLO.pgm.rpgle", found.get(0).relativePath);
   }
+
+  @Test
+  void followsFileSymlinksButSkipsDirectorySymlinks(@TempDir Path external) throws Exception {
+    Path realFile = external.resolve("LINKED.pgm.rpgle");
+    Files.write(realFile, "x".getBytes(StandardCharsets.UTF_8));
+    Path realSubDir = Files.createDirectories(external.resolve("sub"));
+    Files.write(realSubDir.resolve("INDIR.pgm.rpgle"), "x".getBytes(StandardCharsets.UTF_8));
+
+    Path qrpg = Files.createDirectories(tempDir.resolve("QRPGLESRC"));
+    try {
+      Files.createSymbolicLink(qrpg.resolve("LINKED.pgm.rpgle"), realFile);
+      Files.createSymbolicLink(tempDir.resolve("linked_dir"), realSubDir);
+    } catch (UnsupportedOperationException | java.io.IOException e) {
+      org.junit.jupiter.api.Assumptions.assumeTrue(false, "symlinks unavailable: " + e.getMessage());
+    }
+
+    List<CandidateSource> found = new SourceScanner(null, false).scan(tempDir.toString());
+    assertEquals(1, found.size(), found.toString());
+    assertEquals("QRPGLESRC/LINKED.pgm.rpgle", found.get(0).relativePath);
+  }
 }

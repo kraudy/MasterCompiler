@@ -137,12 +137,7 @@ class CommandDeployFeedbackTest {
   }
 
   private void zip(String name, String... entries) throws Exception {
-    try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(dir.resolve(name).toFile()))) {
-      for (String entry : entries) {
-        out.putNextEntry(new ZipEntry(entry));
-        out.write(("/* " + entry + " */\n").getBytes(StandardCharsets.UTF_8));
-      }
-    }
+    TestFakes.zip(dir, name, entries);
   }
 
   private ObjectNode extract(boolean confirm) {
@@ -154,7 +149,7 @@ class CommandDeployFeedbackTest {
   void cleanDeletesWhatTheArchiveNoLongerHasOnceItIsInPlace() throws Exception {
     Files.write(dir.resolve("build.yaml"), "uploadFolders: [/home/u/site]\ntargets: {}\n".getBytes(StandardCharsets.UTF_8));
     zip("site.zip", "index.html", "main-NEW1.js", "styles-NEW1.css", "assets/logo.svg", "main-NEW1.js.map");
-    PaseDeployFeedbackTest.BytesIfs ifs = new PaseDeployFeedbackTest.BytesIfs();
+    TestFakes.BytesIfs ifs = new TestFakes.BytesIfs();
     ifs.folders.add("/home/u/site");
     for (String old : Arrays.asList("Index.html", "main-OLD1.js", "styles-OLD1.css", "assets/old.png")) {
       ifs.files.put("/home/u/site/" + old, new byte[] { 1 });
@@ -176,7 +171,7 @@ class CommandDeployFeedbackTest {
 
     /* 'to' a link from /QOpenSys (exact case) to /home (any case): the archive's index.html is Index.html there, kept */
     Files.write(dir.resolve("build.yaml"), "uploadFolders: [/QOpenSys/site]\ntargets: {}\n".getBytes(StandardCharsets.UTF_8));
-    PaseDeployFeedbackTest.BytesIfs linked = new PaseDeployFeedbackTest.BytesIfs();
+    TestFakes.BytesIfs linked = new TestFakes.BytesIfs();
     linked.folders.add("/home/u/site");
     linked.links.put("/QOpenSys/site", "/home/u/site");
     linked.files.put("/home/u/site/Index.html", new byte[] { 1 });

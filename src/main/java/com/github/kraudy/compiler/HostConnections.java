@@ -30,7 +30,7 @@ import com.ibm.as400.access.ConnectionListener;
  */
 final class HostConnections {
   private static final Logger logger = LoggerFactory.getLogger(HostConnections.class);
-  private static final ObjectMapper mapper = new ObjectMapper();
+  private static final ObjectMapper mapper = Mappers.json();
 
   enum Purpose {
     BUILD, READ_ONLY, MONITOR, COPY, COMMAND, FILES;

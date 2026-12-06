@@ -77,6 +77,7 @@ public class TobiConverter {
   }
 
   public BuildSpec convert(String projectDir, String library) throws Exception {
+    dirIndex.clear();
     File root = new File(projectDir).getCanonicalFile();
     if (!root.isDirectory()) throw new IllegalArgumentException("Not a directory: " + projectDir);
 
@@ -173,43 +174,39 @@ public class TobiConverter {
     return key;
   }
 
+  private static final Pattern BNDDIR_ENTRY_PATTERN = Pattern.compile(
+      "\\(\\s*(?:[^()\\s/]+/)?([A-Za-z0-9$#@_]+)\\s+\\*SRVPGM[^()]*\\)", Pattern.CASE_INSENSITIVE);
+  private static final Pattern BLOCK_COMMENT = Pattern.compile("(?s)/\\*.*?\\*/");
+  private static final Map<String, String[]> MC_TYPES = new HashMap<String, String[]>();
+  static {
+    MC_TYPES.put("PGM:RPGLE",     new String[] { "pgm", "rpgle" });
+    MC_TYPES.put("PGM:SQLRPGLE",  new String[] { "pgm", "sqlrpgle" });
+    MC_TYPES.put("PGM:CLLE",      new String[] { "pgm", "clle" });
+    MC_TYPES.put("PGM:RPG",       new String[] { "pgm", "rpg" });
+    MC_TYPES.put("PGM:CLP",       new String[] { "pgm", "clp" });
+    MC_TYPES.put("PGM:SQLPRC",    new String[] { "procedure", "sql" });
+    MC_TYPES.put("PGM:SQLTRG",    new String[] { "trigger", "sql" });
+    MC_TYPES.put("MODULE:RPGLE",  new String[] { "module", "rpgle" });
+    MC_TYPES.put("MODULE:SQLRPGLE", new String[] { "module", "sqlrpgle" });
+    MC_TYPES.put("MODULE:CLLE",   new String[] { "module", "clle" });
+    MC_TYPES.put("SRVPGM:BND",    new String[] { "srvpgm", "bnd" });
+    MC_TYPES.put("SRVPGM:SQLUDF", new String[] { "function", "sql" });
+    MC_TYPES.put("FILE:PF",       new String[] { "pf", "dds" });
+    MC_TYPES.put("FILE:LF",       new String[] { "lf", "dds" });
+    MC_TYPES.put("FILE:DSPF",     new String[] { "dspf", "dds" });
+    MC_TYPES.put("FILE:PRTF",     new String[] { "prtf", "dds" });
+    MC_TYPES.put("FILE:TABLE",    new String[] { "table", "sql" });
+    MC_TYPES.put("FILE:PFSQL",    new String[] { "table", "sql" });
+    MC_TYPES.put("FILE:VIEW",     new String[] { "view", "sql" });
+    MC_TYPES.put("FILE:INDEX",    new String[] { "index", "sql" });
+    MC_TYPES.put("DTAARA:SQLSEQ", new String[] { "sequence", "sql" });
+    MC_TYPES.put("CMD:CMD",       new String[] { "cmd", "cmd" });
+    MC_TYPES.put("CMD:CMDSRC",    new String[] { "cmd", "cmd" });
+  }
+
   /* {MC object type, MC source type} for a rule type and source extension */
   private static String[] mcType(String type, String ext) {
-    switch (type) {
-      case "PGM":
-        switch (ext) {
-          case "RPGLE": case "SQLRPGLE": case "CLLE": case "RPG": case "CLP":
-            return new String[] { "pgm", ext.toLowerCase() };
-          case "SQLPRC": return new String[] { "procedure", "sql" };
-          case "SQLTRG": return new String[] { "trigger", "sql" };
-          default: return null;
-        }
-      case "MODULE":
-        switch (ext) {
-          case "RPGLE": case "SQLRPGLE": case "CLLE": return new String[] { "module", ext.toLowerCase() };
-          default: return null;
-        }
-      case "SRVPGM":
-        switch (ext) {
-          case "BND": return new String[] { "srvpgm", "bnd" };
-          case "SQLUDF": return new String[] { "function", "sql" };
-          default: return null;
-        }
-      case "FILE":
-        switch (ext) {
-          case "PF": case "LF": case "DSPF": case "PRTF": return new String[] { ext.toLowerCase(), "dds" };
-          case "TABLE": case "PFSQL": return new String[] { "table", "sql" };
-          case "VIEW": return new String[] { "view", "sql" };
-          case "INDEX": return new String[] { "index", "sql" };
-          default: return null;
-        }
-      case "DTAARA":
-        return ext.equals("SQLSEQ") ? new String[] { "sequence", "sql" } : null;
-      case "CMD":
-        return ext.equals("CMD") || ext.equals("CMDSRC") ? new String[] { "cmd", "cmd" } : null;
-      default:
-        return null;
-    }
+    return MC_TYPES.get(type + ":" + ext);
   }
 
   private static String descriptionType(String ext) {
@@ -233,13 +230,13 @@ public class TobiConverter {
       if (statement.startsWith("!")) statement = statement.substring(1).trim();
       if (statement.toUpperCase().startsWith("DLTOBJ")) continue;
       String cl = statement.replace("&O/&N", "*CURLIB/" + rule.name).replace("&N", rule.name).replace("&O", "*CURLIB");
-      String command = cl.split("\\s+", 2)[0].toUpperCase();
+      String command = Utilities.WHITESPACE.split(cl, 2)[0].toUpperCase();
 
       if (command.startsWith("CRT")) {
         CompCmd create = CompCmd.fromString(command);
         for (Map.Entry<String, String> param : clParams(cl).entrySet()) {
-          ParamCmd p = paramOrNull(param.getKey());
-          if (p == null || !CompilationPattern.getCommandPattern(create).contains(p)) {
+          ParamCmd p = ParamCmd.tryParse(param.getKey());
+          if (p == null || !CompilationPattern.hasParam(create, p)) {
             skipped.add(rule.name + "." + rule.type + ": " + command + " parameter " + param.getKey() + " not converted");
             continue;
           }
@@ -259,15 +256,12 @@ public class TobiConverter {
       }
       CommandObject after = new CommandObject(hook);
       for (Map.Entry<String, String> param : clParams(cl).entrySet()) {
-        ParamCmd p = paramOrNull(param.getKey());
+        ParamCmd p = ParamCmd.tryParse(param.getKey());
         if (p == null) continue;
         String value = param.getValue();
         if (hook == SysCmd.ADDBNDDIRE && p == ParamCmd.OBJ) value = bndDirEntries(value);
-        try {
-          after.put(p, hook == SysCmd.ADDBNDDIRE ? value : stripQuotes(value));
-        } catch (IllegalArgumentException ignored) {
-          /* parameter MC does not model for this command */
-        }
+        if (!CompilationPattern.hasParam(hook, p)) continue;
+        after.put(p, hook == SysCmd.ADDBNDDIRE ? value : stripQuotes(value));
       }
       target.after.add(after);
     }
@@ -284,7 +278,7 @@ public class TobiConverter {
   /* OBJ((*LIBL/XML *SRVPGM) (ORDER *SRVPGM)) -> "XML ORDER" (MC's hook form) */
   private static String bndDirEntries(String value) {
     List<String> names = new ArrayList<String>();
-    Matcher m = Pattern.compile("\\(\\s*(?:[^()\\s/]+/)?([A-Za-z0-9$#@_]+)\\s+\\*SRVPGM[^()]*\\)", Pattern.CASE_INSENSITIVE).matcher(value);
+    Matcher m = BNDDIR_ENTRY_PATTERN.matcher(value);
     while (m.find()) names.add(m.group(1).toUpperCase());
     return String.join(" ", names);
   }
@@ -293,8 +287,8 @@ public class TobiConverter {
   private void applyVars(Rule rule, BuildSpec.TargetSpec target, TargetKey key) {
     for (Map.Entry<String, String> var : rule.vars.entrySet()) {
       String name = var.getKey().equalsIgnoreCase("CMD_PGM") ? "PGM" : var.getKey();
-      ParamCmd p = paramOrNull(name);
-      if (p == null || !CompilationPattern.getCommandPattern(key.getCompilationCommand()).contains(p)) {
+      ParamCmd p = ParamCmd.tryParse(name);
+      if (p == null || !CompilationPattern.hasParam(key.getCompilationCommand(), p)) {
         skipped.add(rule.name + "." + rule.type + ": parameter " + var.getKey() + " not converted");
         continue;
       }
@@ -329,10 +323,10 @@ public class TobiConverter {
         rule.vars.put(var.group(1).toUpperCase(), var.group(2));
         continue;
       }
-      for (String token : rest.split("\\s+")) {
+      for (String token : Utilities.WHITESPACE.split(rest)) {
         if (token.isEmpty()) continue;
         token = token.replace("$(d)/", "");
-        File file = findFile(dir, token);
+        File file = findFile(dir, token, dirIndex);
         if (rule.source == null && file != null) {
           rule.source = relative(root, file);
         } else if (file == null && DEP_TOKEN.matcher(token).matches() && !token.contains("/")) {
@@ -346,15 +340,19 @@ public class TobiConverter {
   /* Rules.mk files anywhere under the project (SUBDIRS is followed implicitly) */
   private static List<File> rulesFiles(File root) {
     List<File> out = new ArrayList<File>();
-    File[] kids = root.listFiles();
-    if (kids == null) return out;
+    collectRulesFiles(root, out);
+    return out;
+  }
+
+  private static void collectRulesFiles(File dir, List<File> out) {
+    File[] kids = dir.listFiles();
+    if (kids == null) return;
     Arrays.sort(kids);
     for (File kid : kids) {
       if (kid.getName().startsWith(".")) continue;
-      if (kid.isDirectory()) out.addAll(rulesFiles(kid));
+      if (kid.isDirectory()) collectRulesFiles(kid, out);
       else if (kid.getName().equals("Rules.mk")) out.add(kid);
     }
-    return out;
   }
 
   private static List<String> includePath(File root) {
@@ -362,7 +360,7 @@ public class TobiConverter {
     File iproj = new File(root, "iproj.json");
     if (!iproj.isFile()) return dirs;
     try {
-      JsonNode node = new ObjectMapper().readTree(iproj).path("includePath");
+      JsonNode node = Mappers.json().readTree(iproj).path("includePath");
       for (JsonNode dir : node) dirs.add(dir.asText());
     } catch (Exception e) {
       logger.info("Could not read {}: {}", iproj, e.getMessage());
@@ -372,11 +370,11 @@ public class TobiConverter {
 
   /* Statements of a CL-like description file: comments removed, "+" continuations joined */
   private static List<String> clStatements(File file) throws Exception {
-    String text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)
-        .replaceAll("(?s)/\\*.*?\\*/", " ");
+    String raw = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+    String text = BLOCK_COMMENT.matcher(raw).replaceAll(" ");
     List<String> statements = new ArrayList<String>();
     StringBuilder current = new StringBuilder();
-    for (String line : text.split("\\R")) {
+    for (String line : Utilities.LINE_BREAK.split(text)) {
       String trimmed = line.trim();
       if (trimmed.isEmpty()) continue;
       if (trimmed.endsWith("+")) {
@@ -417,14 +415,6 @@ public class TobiConverter {
     return params;
   }
 
-  private static ParamCmd paramOrNull(String name) {
-    try {
-      return ParamCmd.fromString(name);
-    } catch (IllegalArgumentException e) {
-      return null;
-    }
-  }
-
   private static String stripQuotes(String value) {
     String v = value.trim();
     return v.length() >= 2 && v.startsWith("'") && v.endsWith("'") ? v.substring(1, v.length() - 1) : v;
@@ -438,17 +428,27 @@ public class TobiConverter {
     return String.join(" ", names);
   }
 
+  /* Per-convert() memoized directory index (parent dir -> lowercase file name -> File) */
+  private final Map<File, Map<String, File>> dirIndex = new HashMap<File, Map<String, File>>();
+
   /* Rules.mk names sources with any case (FAM300.RPGLE for fam300.rpgle) */
-  private static File findFile(File dir, String name) {
+  private static File findFile(File dir, String name, Map<File, Map<String, File>> index) {
     File exact = new File(dir, name);
     if (exact.isFile()) return exact;
-    File[] kids = new File(dir, name).getParentFile().listFiles();
-    if (kids == null) return null;
-    String base = new File(name).getName();
-    for (File kid : kids) {
-      if (kid.isFile() && kid.getName().equalsIgnoreCase(base)) return kid;
+    File parent = exact.getParentFile();
+    if (parent == null) return null;
+    Map<String, File> entries = index.get(parent);
+    if (entries == null) {
+      entries = new HashMap<String, File>();
+      File[] kids = parent.listFiles();
+      if (kids != null) {
+        for (File kid : kids) {
+          if (kid.isFile()) entries.put(kid.getName().toLowerCase(java.util.Locale.ROOT), kid);
+        }
+      }
+      index.put(parent, entries);
     }
-    return null;
+    return entries.get(exact.getName().toLowerCase(java.util.Locale.ROOT));
   }
 
   private static String extension(String path) {

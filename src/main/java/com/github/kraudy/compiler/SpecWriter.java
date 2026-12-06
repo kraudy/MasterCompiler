@@ -16,8 +16,6 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
-import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
 import com.github.kraudy.compiler.CompilationPattern.ParamCmd;
 
 /**
@@ -42,10 +40,8 @@ public final class SpecWriter {
     SETTINGS.put("connections", s -> s.connections);
   }
 
-  private static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory()
-      .disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER)
-      .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES));
-  private static final ObjectMapper JSON = new ObjectMapper();  // a JSON string or list is a YAML flow scalar / sequence
+  private static final ObjectMapper YAML = Mappers.yamlWriter();
+  private static final ObjectMapper JSON = Mappers.json();  // a JSON string or list is a YAML flow scalar / sequence
 
   public static String toYaml(BuildSpec spec) {
     return toYaml(spec, null);
@@ -148,7 +144,7 @@ public final class SpecWriter {
 
         if ((param == ParamCmd.OBJ || param == ParamCmd.MODULE) && value.contains(" ")) {
           sb.append(paramIndent).append(param.name()).append(":\n");
-          for (String part : value.trim().split("\\s+")) {
+          for (String part : Utilities.WHITESPACE.split(value.trim())) {
             if (part.isEmpty()) continue;
             String name = withoutLibl(part);
             sb.append(paramIndent).append("  - ").append(scalar(name)).append("\n");
@@ -215,7 +211,7 @@ public final class SpecWriter {
   private static void writeParam(StringBuilder sb, ParamCmd param, String value) {
     value = asWritten(param, value);
     if (param == ParamCmd.MODULE) {
-      String[] modules = value.trim().split("\\s+");
+      String[] modules = Utilities.WHITESPACE.split(value.trim());
       if (modules.length > 1 || (modules.length == 1 && !modules[0].isEmpty())) {
         sb.append("      ").append(param.name()).append(":\n");
         for (String mod : modules) {
@@ -275,7 +271,7 @@ public final class SpecWriter {
 
   /* *LIBL/NAME is what NAME means: the library is written only when the spec names one */
   private static String withoutLibl(String name) {
-    return name.replaceFirst("(?i)^\\*LIBL/", "");
+    return name.length() >= 6 && name.regionMatches(true, 0, "*LIBL/", 0, 6) ? name.substring(6) : name;
   }
 
   /* A stored value as the spec writes it: quoted text as its text, other values without their quotes (MC adds them again) */

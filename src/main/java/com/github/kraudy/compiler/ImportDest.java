@@ -23,7 +23,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 final class ImportDest {
   static final String SOURCES = ".mc/sources/";
   static final String PLANNED = "destChecked";  // the folder dest was checked as, before the import ran
-  private static final ObjectMapper mapper = new ObjectMapper();
+  private static final ObjectMapper mapper = Mappers.json();
 
   private ImportDest() {}
 

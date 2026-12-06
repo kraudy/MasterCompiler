@@ -13,7 +13,6 @@ import org.slf4j.LoggerFactory;
 import com.fasterxml.jackson.core.json.JsonReadFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -40,7 +39,7 @@ public final class VscodeSetup {
       .enable(JsonReadFeature.ALLOW_JAVA_COMMENTS)
       .enable(JsonReadFeature.ALLOW_TRAILING_COMMA)
       .build();
-  private static final ObjectMapper WRITER = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+  private static final ObjectMapper WRITER = Mappers.prettyJson();
 
   private VscodeSetup() {}
 
@@ -336,7 +335,7 @@ public final class VscodeSetup {
   /* Strict JSON (no comments, no trailing commas): safe to rewrite without losing anything */
   static boolean isPlainJson(File file) {
     try {
-      new ObjectMapper().readTree(file);
+      Mappers.json().readTree(file);
       return true;
     } catch (Exception e) {
       return false;

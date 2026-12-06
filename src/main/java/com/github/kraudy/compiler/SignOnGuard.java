@@ -19,7 +19,6 @@ import org.slf4j.LoggerFactory;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ibm.as400.access.AS400SecurityException;
@@ -38,7 +37,7 @@ import com.ibm.as400.access.AS400SecurityException;
  */
 final class SignOnGuard {
   private static final Logger logger = LoggerFactory.getLogger(SignOnGuard.class);
-  private static final ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+  private static final ObjectMapper mapper = Mappers.prettyJson();
   /* What the agent does next: ask the user, who types the password only in VS Code's prompt */
   private static String reset(Target target) {
     return "Do not retry and do not call other tools on " + target.name + ". Ask the user whether they want to type "

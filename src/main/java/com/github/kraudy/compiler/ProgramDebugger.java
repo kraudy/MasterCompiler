@@ -40,7 +40,7 @@ final class ProgramDebugger {
   static final int RESULT_SIZE = 64000;
   private static final Pattern VARIABLE = Pattern.compile("[A-Z$#@][A-Z0-9_$#@]*(\\.[A-Z$#@][A-Z0-9_$#@]*)*(\\(\\d{1,5}\\))?",
       Pattern.CASE_INSENSITIVE);
-  private static final ObjectMapper mapper = new ObjectMapper();
+  private static final ObjectMapper mapper = Mappers.json();
 
   private ProgramDebugger() {}
 

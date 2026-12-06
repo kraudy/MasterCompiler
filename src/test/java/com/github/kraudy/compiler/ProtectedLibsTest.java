@@ -3,6 +3,9 @@ package com.github.kraudy.compiler;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -14,20 +17,67 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
-/* Items 30–34: read-only commands on protectedLibs, the sign-on budget, inventory differences, the 5250 job, the build ledger */
-class SessionGuardsTest {
-  private static final ObjectMapper mapper = new ObjectMapper();
+/* Protected libraries, read-only CL commands, and sign-on budget guards. */
+public class ProtectedLibsTest {
   private static final List<String> PROTECTED = Arrays.asList("PRODLIB");
-
-  @TempDir
-  File project;
 
   @AfterEach
   void noBudget() {
     SignOnBudget.reset();
+  }
+
+  @Test
+  void protectedLibsGoInTheSpecElseMcBase(@TempDir Path dir) throws Exception {
+    Path scanned = Files.createDirectories(dir.resolve("scanned"));
+    File base = ProtectedLibs.file(scanned.toFile(), null);
+    assertEquals(new File(scanned.toFile(), "mc-base.yaml"), base);
+    assertTrue(ProtectedLibs.read(base).isEmpty());
+    String how = ProtectedLibs.howToSet(base);
+    assertTrue(how.contains(base.getAbsolutePath()) && how.contains("(create the file)"), how);
+    assertTrue(how.contains("protectedLibs: [PRODLIB1, PRODLIB2]"), how);
+    assertTrue(how.contains("run_command refuses until the list is set"), how);
+
+    Files.write(scanned.resolve("mc-base.yaml"), "curlib: DEVLIB\nprotectedLibs: [prod1, PROD2]\n".getBytes());
+    assertEquals(Arrays.asList("PROD1", "PROD2"), ProtectedLibs.read(base));
+    assertFalse(ProtectedLibs.howToSet(base).contains("create the file"));
+
+    Path spec = Files.createDirectories(dir.resolve("spec"));
+    Files.write(spec.resolve("build.yaml"), "targets: {}\n".getBytes());
+    assertEquals(new File(spec.toFile(), "build.yaml"), ProtectedLibs.file(spec.toFile(), null));
+    assertEquals(new File(spec.toFile(), "tobi.yaml"), ProtectedLibs.file(spec.toFile(), "tobi.yaml"));
+    Path tobi = Files.createDirectories(dir.resolve("tobi"));
+    Files.write(tobi.resolve("Rules.mk"), new byte[0]);
+    assertNull(ProtectedLibs.file(tobi.toFile(), null));
+    assertTrue(ProtectedLibs.howToSet(null).contains("--generate-only"));
+    String pc = ProtectedLibs.howToSet("C:\\repos\\lennon\\mc-base.yaml", true);
+    assertTrue(pc.contains("to C:\\repos\\lennon\\mc-base.yaml: protectedLibs"), pc);
+  }
+
+  @Test
+  void protectedLibsReadsBaseOverlayWithoutSources(@TempDir Path dir) throws Exception {
+    Path base = dir.resolve("mc-base.yaml");
+    Files.write(base, "protectedLibs: [PRODLIB]\nbefore:\n  - Cmd: ADDLIBLE LIB(DEVLIB)\n".getBytes(StandardCharsets.UTF_8));
+    assertEquals(Collections.singletonList("PRODLIB"), ProtectedLibs.read(ProtectedLibs.file(dir.toFile(), null)));
+    BuildSpec overlay = Utilities.deserializeOverlay(base.toString());
+    assertEquals(Collections.singletonList("PRODLIB"), overlay.protectedLibs);
+    assertEquals(1, overlay.before.size());
+
+    Path broken = dir.resolve("broken-base.yaml");
+    Files.write(broken, "protectedLibs: [PRODLIB]\nbefore:\n  - NOT_A_COMMAND\n".getBytes(StandardCharsets.UTF_8));
+    assertThrows(RuntimeException.class, () -> Utilities.deserializeOverlay(broken.toString()));
+  }
+
+  @Test
+  void doctorAndNextStepsMentionProtectedLibs(@TempDir Path project) throws Exception {
+    Files.write(project.resolve("build.yaml"), "protectedLibs: [PRODLIB]\ntargets: {}\n".getBytes());
+    ArgParser parser = new ArgParser(new String[] { "--doctor", "--project", project.toString() });
+    parser.validate();
+    assertTrue(ConnectionDoctor.protectedLibs(parser).startsWith("PRODLIB ("), ConnectionDoctor.protectedLibs(parser));
+    Files.write(project.resolve("build.yaml"), "targets: {}\n".getBytes());
+    assertTrue(ConnectionDoctor.protectedLibs(parser).startsWith("NOT SET"), ConnectionDoctor.protectedLibs(parser));
+    assertTrue(NextSteps.text(null).contains("protectedLibs: [PRODLIB1, PRODLIB2]"));
   }
 
   @Test
@@ -72,66 +122,18 @@ class SessionGuardsTest {
 
   @Test
   void mcOnTheIbmiAsksThePcThatKeepsTheCount() throws Exception {
-    SignOnBudget.limit(1);  // the PC's
+    SignOnBudget.limit(1);
     CompletableFuture<String> sent = new CompletableFuture<String>();
-    SignOnBudget.askPc(sent::complete);  // this process plays MC on the IBM i too: its request goes to 'sent'
+    SignOnBudget.askPc(sent::complete);
     CompletableFuture<Void> asked = CompletableFuture.runAsync(() -> SignOnBudget.take("build connection"));
-    JsonNode request = mapper.readTree(sent.get(5, TimeUnit.SECONDS));
+    JsonNode request = Mappers.json().readTree(sent.get(5, TimeUnit.SECONDS));
     assertEquals(SignOnBudget.METHOD, request.path("method").asText());
-    SignOnBudget.askPc(null);  // the PC decides with its own count
+    SignOnBudget.askPc(null);
     ObjectNode answer = SignOnBudget.decide(request);
     assertTrue(answer.path("result").path("allowed").asBoolean());
     assertTrue(SignOnBudget.isAnswerId(answer), "a client's message with this id is never passed on to MC");
     assertTrue(SignOnBudget.answer(answer));
     asked.get(5, TimeUnit.SECONDS);
     assertFalse(SignOnBudget.decide(request).path("result").path("allowed").asBoolean(), "the budget is spent");
-  }
-
-  @Test
-  void inventoryDifferenceIsWhatIsNewOrCreatedAgain() throws Exception {
-    JsonNode before = mapper.readTree("{\"objects\":[{\"name\":\"A\",\"type\":\"*PGM\",\"created\":\"1\"},"
-        + "{\"name\":\"B\",\"type\":\"*FILE\",\"created\":\"1\"}],\"members\":[{\"file\":\"QRPGSRC\",\"member\":\"A\",\"created\":\"1\"}],"
-        + "\"ifs\":{\"files\":[{\"path\":\"/tmp/x/old\"}]}}");
-    JsonNode now = mapper.readTree("{\"objects\":[{\"name\":\"A\",\"type\":\"*PGM\",\"created\":\"1\"},"
-        + "{\"name\":\"B\",\"type\":\"*FILE\",\"created\":\"2\"},{\"name\":\"C\",\"type\":\"*DTAARA\",\"created\":\"3\"},"
-        + "{\"name\":\"V\",\"type\":\"*FILE\",\"attribute\":\"LF\",\"created\":\"3\"}],"
-        + "\"members\":[{\"file\":\"QRPGSRC\",\"member\":\"A\",\"created\":\"1\"},{\"file\":\"QRPGSRC\",\"member\":\"B\",\"created\":\"2\"}],"
-        + "\"ifs\":{\"files\":[{\"path\":\"/tmp/x/old\"},{\"path\":\"/tmp/x/dump.bin\"}]}}");
-    JsonNode added = Inventory.diff(before, now);
-    assertEquals(3, added.path("objects").size(), "B created again, C and V new");
-    assertEquals("V", Inventory.deleteOrder(added.path("objects")).get(0).path("name").asText(), "the logical file first");
-    assertEquals(1, added.path("members").size());
-    assertEquals("/tmp/x/dump.bin", added.path("files").path(0).path("path").asText());
-    assertEquals("DLTDTAARA DTAARA(DEVLIB/C)", Inventory.deleteCommand("DEVLIB", added.path("objects").path(1)));
-    assertNull(Inventory.deleteCommand("DEVLIB", mapper.readTree("{\"name\":\"J\",\"type\":\"*JRN\"}")), "no command: kept");
-    assertThrows(IllegalArgumentException.class, () -> Inventory.file(project, "../x"));
-  }
-
-  @Test
-  void theSignOnDisplayNamesTheJob() {
-    assertEquals("QPADEV000B", ScreenTools.device(Arrays.asList("01 Welcome", "02    Server name . . . :   PUB400",
-        "04                      Display name. . . :   QPADEV000B")));
-    assertEquals("QPADEV0012", ScreenTools.device(Arrays.asList("", "                Display . . . . . . . . :   QPADEV0012")));
-    assertNull(ScreenTools.device(Collections.singletonList("Display Messages")));
-    String sql = ScreenTools.jobSql("QPADEV000B", "ROBKRAUDY");
-    assertTrue(sql.contains("'%/ROBKRAUDY/QPADEV000B'") && sql.contains("MCOK"), sql);
-  }
-
-  @Test
-  void theLedgerKnowsWhatThisProjectBuiltAlsoWhenAHookFailedAfter() {
-    BuildReport built = new BuildReport();
-    BuildReport.TargetResult ok = built.add("DEVLIB.A.PGM.RPGLE", BuildReport.BUILT);
-    ok.compiled = true;
-    BuildReport.TargetResult hook = built.add("DEVLIB.B.PGM.RPGLE", BuildReport.FAILED);
-    hook.compiled = true;
-    FormerTargets.update(project, built);
-
-    BuildReport plan = new BuildReport();
-    plan.dryRun = true;
-    plan.add("DEVLIB.A.PGM.RPGLE", BuildReport.PLANNED).existed = true;
-    plan.add("DEVLIB.B.PGM.RPGLE", BuildReport.PLANNED).existed = true;
-    plan.add("DEVLIB.C.PGM.RPGLE", BuildReport.PLANNED).existed = true;   // someone else's
-    plan.add("DEVLIB.D.PGM.RPGLE", BuildReport.PLANNED).existed = false;  // new
-    assertEquals(Collections.singletonList("DEVLIB.C.PGM"), FormerTargets.foreign(project, plan));
   }
 }

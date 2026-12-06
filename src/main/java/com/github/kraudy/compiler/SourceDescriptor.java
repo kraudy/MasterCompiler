@@ -206,15 +206,6 @@ public class SourceDescriptor {
   }
 
   static String resolveFullPath(String baseDir, String streamFile) {
-    if (streamFile == null) return baseDir;
-    String rel = Utilities.textOf(streamFile);
-    if (rel.startsWith("/") || (rel.length() > 2 && rel.charAt(1) == ':')) {
-      return rel;
-    }
-    if (baseDir == null || baseDir.isEmpty()) return rel;
-    if (baseDir.endsWith("/") || baseDir.endsWith("\\")) {
-      return baseDir + rel;
-    }
-    return baseDir + "/" + rel;
+    return Utilities.resolveFullPath(baseDir, streamFile);
   }
 }

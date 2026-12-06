@@ -30,7 +30,6 @@ import org.slf4j.LoggerFactory;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
@@ -104,7 +103,7 @@ final class ObjectDownload {
 
   /* download_object's eachObject: every entry of 'objects' into its own save file, as --download does */
   static final String EACH = "eachObject";
-  private static final ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+  private static final ObjectMapper mapper = Mappers.prettyJson();
 
   /* One download_object call, as the server runs it: a tool result */
   interface Call {
@@ -391,9 +390,7 @@ final class ObjectDownload {
   static String sha256Prefix(String text) {
     try {
       byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
-      StringBuilder hex = new StringBuilder();
-      for (int i = 0; i < 6; i++) hex.append(String.format("%02x", digest[i]));
-      return hex.toString();
+      return Utilities.hexLower(digest, 6);
     } catch (NoSuchAlgorithmException e) {
       throw new IllegalStateException(e);
     }

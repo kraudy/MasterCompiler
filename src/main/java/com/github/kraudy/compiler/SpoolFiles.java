@@ -21,7 +21,7 @@ final class SpoolFiles {
   static final int DEFAULT_LINES = 300;
   static final int MAX_LINES = 2000;
 
-  private static final ObjectMapper mapper = new ObjectMapper();
+  private static final ObjectMapper mapper = Mappers.json();
 
   private SpoolFiles() {}
 

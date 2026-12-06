@@ -53,7 +53,7 @@ final class IfsFiles {
       + "DATA_CHANGE_TIMESTAMP, SYMBOLIC_LINK FROM TABLE(QSYS2.IFS_OBJECT_STATISTICS(START_PATH_NAME => ?, "
       + "SUBTREE_DIRECTORIES => 'NO'))";
 
-  private static final ObjectMapper mapper = new ObjectMapper();
+  private static final ObjectMapper mapper = Mappers.json();
 
   private IfsFiles() {}
 

@@ -10,9 +10,7 @@ import java.util.Map;
 import java.util.Set;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
-import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 
 /*
  * Machine-readable build result ({@code --json <file>}): one entry per target with
@@ -373,9 +371,7 @@ public class BuildReport {
   }
 
   public void writeToFile(String path) throws Exception {
-    ObjectMapper mapper = new ObjectMapper()
-        .enable(SerializationFeature.INDENT_OUTPUT)
-        .setSerializationInclusion(JsonInclude.Include.NON_NULL);
+    ObjectMapper mapper = Mappers.prettyNonNullJson();
     mapper.writeValue(Stdio.open(path), this);
   }
 }

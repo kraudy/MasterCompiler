@@ -3,7 +3,7 @@ package com.github.kraudy.compiler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -31,8 +31,7 @@ public class ArgParserTest {
   }
 
   @Test
-  void testSpecPicksAnotherYamlInTheProject() throws IOException {
-    Path root = Files.createTempDirectory("mcproj");
+  void testSpecPicksAnotherYamlInTheProject(@TempDir Path root) throws IOException {
     Path spec = root.resolve("tobi.yaml");
     Files.write(spec, Collections.emptyList());
     Files.write(root.resolve("build.yaml"), Collections.emptyList());
@@ -44,8 +43,7 @@ public class ArgParserTest {
   }
 
   @Test
-  void testSpecMustStayInsideTheProject() throws IOException {
-    Path root = Files.createTempDirectory("mcproj");
+  void testSpecMustStayInsideTheProject(@TempDir Path root) throws IOException {
     assertThrows(IllegalArgumentException.class,
         () -> new ArgParser(new String[] {"--project", root.toString(), "--spec", "../x.yaml"}).validate());
     assertThrows(IllegalArgumentException.class,

@@ -3,6 +3,7 @@ package com.github.kraudy.compiler;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -68,12 +69,8 @@ public class RpgUnitTest {
 
   @Test
   void refusesADoctype() {
-    try {
-      RpgUnit.parseXml("<!DOCTYPE x [<!ENTITY e SYSTEM \"file:///etc/passwd\">]><testsuite>&e;</testsuite>");
-      throw new AssertionError("parsed");
-    } catch (Exception expected) {
-      // no external entity is ever read
-    }
+    assertThrows(Exception.class,
+        () -> RpgUnit.parseXml("<!DOCTYPE x [<!ENTITY e SYSTEM \"file:///etc/passwd\">]><testsuite>&e;</testsuite>"));
   }
 
   @Test

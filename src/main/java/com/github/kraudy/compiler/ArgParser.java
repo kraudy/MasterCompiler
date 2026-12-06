@@ -1029,14 +1029,30 @@ public class ArgParser {
     return srvpgmFromExports;
   }
 
+  private static final java.util.Set<Option> LOCAL_ONLY_OPTIONS = java.util.EnumSet.of(
+      Option.CODE4I, Option.CONNECTION, Option.SSH, Option.SSH_PORT,
+      Option.SSH_KEY, Option.REMOTE, Option.SSH_BUILD, Option.PASSWORD_STDIN, Option.PASSWORD_COMMAND,
+      Option.STRICT_HOST_KEY, Option.PROJECT, Option.CLEAN_REMOTE, Option.JSON, Option.LOCAL_PROJECT);
+  private static final java.util.regex.Pattern COMMA_OR_SPACE = java.util.regex.Pattern.compile("[,\\s]+");
+
+  private List<String> cachedProtectedLibs;
+  private boolean code4iLoaded;
+  private Code4iConfig cachedCode4i;
+
+  Code4iConfig code4iConfig() throws Exception {
+    if (!code4i) return null;
+    if (!code4iLoaded) {
+      cachedCode4i = Code4iConfig.load(connection);
+      code4iLoaded = true;
+    }
+    return cachedCode4i;
+  }
+
   /*
    * The arguments for MC running on the IBM i (--remote): the build options as typed, without the connection ones
    * (they only mean something on this PC), and --project pointing at the uploaded copy.
    */
   public List<String> remoteArgs(String remoteProject) {
-    java.util.Set<Option> local = java.util.EnumSet.of(Option.CODE4I, Option.CONNECTION, Option.SSH, Option.SSH_PORT,
-        Option.SSH_KEY, Option.REMOTE, Option.SSH_BUILD, Option.PASSWORD_STDIN, Option.PASSWORD_COMMAND, Option.STRICT_HOST_KEY,
-        Option.PROJECT, Option.CLEAN_REMOTE, Option.JSON, Option.LOCAL_PROJECT);
     List<String> out = new java.util.ArrayList<String>();
     for (int i = 0; i < args.length; i++) {
       String raw = args[i];
@@ -1044,15 +1060,16 @@ public class ArgParser {
       Option opt = raw.startsWith("--") ? LONG_OPTIONS.get(eq < 0 ? raw.substring(2) : raw.substring(2, eq))
           : raw.length() == 2 ? SHORT_OPTIONS.get(raw.substring(1)) : null;
       boolean value = opt != null && !opt.isFlag() && eq < 0;
-      if (opt == null || !local.contains(opt)) {
+      if (opt == null || !LOCAL_ONLY_OPTIONS.contains(opt)) {
         out.add(raw);
         if (value && i + 1 < args.length) out.add(args[i + 1]);
       }
       if (value) i++;
     }
-    if (protectedLibs == null && !getProtectedLibs().isEmpty()) {  // from MC_PROTECTED_LIBS: the IBM i does not see this PC's environment
+    List<String> protectedList = getProtectedLibs();
+    if (protectedLibs == null && !protectedList.isEmpty()) {  // from MC_PROTECTED_LIBS: the IBM i does not see this PC's environment
       out.add("--protected-libs");
-      out.add(String.join(",", getProtectedLibs()));
+      out.add(String.join(",", protectedList));
     }
     out.add("--project");
     out.add(remoteProject);
@@ -1064,7 +1081,7 @@ public class ArgParser {
   /* Library names, upper case, of a comma- or space-separated list; IllegalArgumentException names 'what' */
   static List<String> libraryNames(String text, String what) {
     List<String> names = new java.util.ArrayList<String>();
-    for (String name : text.trim().toUpperCase(java.util.Locale.ROOT).split("[,\\s]+")) {
+    for (String name : COMMA_OR_SPACE.split(text.trim().toUpperCase(java.util.Locale.ROOT))) {
       if (name.isEmpty()) continue;
       if (!LIBRARY.matcher(name).matches()) throw new IllegalArgumentException(what + ": '" + name + "' is not a library name");
       if (!names.contains(name)) names.add(name);
@@ -1078,7 +1095,10 @@ public class ArgParser {
    */
   public List<String> getProtectedLibs() {
     if (socketClient()) return new java.util.ArrayList<String>();
-    if (protectedLibs != null) return libraryNames(protectedLibs, "--protected-libs");
+    if (protectedLibs != null) {
+      if (cachedProtectedLibs == null) cachedProtectedLibs = libraryNames(protectedLibs, "--protected-libs");
+      return new java.util.ArrayList<String>(cachedProtectedLibs);
+    }
     String env = System.getenv("MC_PROTECTED_LIBS");
     return env == null || env.trim().isEmpty() ? new java.util.ArrayList<String>() : libraryNames(env, "MC_PROTECTED_LIBS");
   }
@@ -1324,7 +1344,7 @@ public class ArgParser {
       if (tool[1] == null) continue;
       JsonNode parsed;
       try {
-        parsed = new ObjectMapper().readTree(tool[1]);
+        parsed = Mappers.json().readTree(tool[1]);
       } catch (Exception e) {
         parsed = null;
       }

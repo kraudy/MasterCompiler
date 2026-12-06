@@ -125,9 +125,29 @@ public class SourceLocator {
         : ". It exists in " + String.join(", ", found) + ", not on the library list: add the library, or ask for it as LIB/NAME";
   }
 
+  private static final class CatalogRow {
+    final String lib, obj, type, attr, sqlType, srcLib, srcFile, srcMbr, longName;
+    final Timestamp compiled;
+    final int ordinal;
+
+    CatalogRow(ResultSet rs) throws SQLException {
+      this.lib = rs.getString(1);
+      this.obj = rs.getString(2);
+      this.type = rs.getString(3);
+      this.attr = rs.getString(4);
+      this.sqlType = rs.getString(5);
+      this.srcLib = rs.getString(6);
+      this.srcFile = rs.getString(7);
+      this.srcMbr = rs.getString(8);
+      this.compiled = rs.getTimestamp(9);
+      this.longName = rs.getString(10).trim();
+      this.ordinal = rs.getInt(11);
+    }
+  }
+
   /* The object in its first library-list library (or the given one), one entry per type found there */
   private List<Located> objects(String request, String library, String name, String types) throws SQLException {
-    List<Object[]> rows = new ArrayList<Object[]>();
+    List<CatalogRow> rows = new ArrayList<CatalogRow>();
     int first = Integer.MAX_VALUE;
     try (PreparedStatement stmt = connection.prepareStatement(
         "SELECT TRIM(O.OBJLIB), TRIM(O.OBJNAME), TRIM(O.OBJTYPE), COALESCE(TRIM(O.OBJATTRIBUTE), ''), " +
@@ -141,10 +161,9 @@ public class SourceLocator {
       stmt.setString(3, name);
       try (ResultSet rs = stmt.executeQuery()) {
         while (rs.next()) {
-          Object[] row = new Object[11];
-          for (int i = 0; i < 11; i++) row[i] = rs.getObject(i + 1);
+          CatalogRow row = new CatalogRow(rs);
           rows.add(row);
-          first = Math.min(first, ((Number) row[10]).intValue());
+          first = Math.min(first, row.ordinal);
         }
       }
     } catch (SQLException e) {
@@ -153,16 +172,14 @@ public class SourceLocator {
     }
 
     List<Located> found = new ArrayList<Located>();
-    for (Object[] row : rows) {
-      if (((Number) row[10]).intValue() != first) continue;  // a same-named object later in the library list
+    for (CatalogRow row : rows) {
+      if (row.ordinal != first) continue;  // a same-named object later in the library list
       Located located = new Located();
       located.request = request;
-      String lib = (String) row[0], obj = (String) row[1], type = (String) row[2];
-      located.object = lib + "/" + obj + " " + type;
-      located.attribute = (String) row[3];
-      located.sqlType = ((String) row[4]).isEmpty() ? null : (String) row[4];
-      sources(located, lib, obj, type, (String) row[5], (String) row[6], (String) row[7], (Timestamp) row[8],
-          ((String) row[9]).trim());
+      located.object = row.lib + "/" + row.obj + " " + row.type;
+      located.attribute = row.attr;
+      located.sqlType = row.sqlType.isEmpty() ? null : row.sqlType;
+      sources(located, row.lib, row.obj, row.type, row.srcLib, row.srcFile, row.srcMbr, row.compiled, row.longName);
       found.add(located);
     }
     return found;
@@ -180,7 +197,7 @@ public class SourceLocator {
     if (type.equals("*PGM") || type.equals("*SRVPGM")) {
       located.boundServicePrograms = list(
           "SELECT TRIM(BOUND_SERVICE_PROGRAM_LIBRARY) || '/' || TRIM(BOUND_SERVICE_PROGRAM) FROM QSYS2.BOUND_SRVPGM_INFO " +
-          "WHERE PROGRAM_LIBRARY = ? AND PROGRAM_NAME = ? AND OBJECT_TYPE = '" + type + "'", lib, obj);
+          "WHERE PROGRAM_LIBRARY = ? AND PROGRAM_NAME = ? AND OBJECT_TYPE = ?", lib, obj, type);
       boundModules(located, lib, obj, type);
       if (type.equals("*SRVPGM")) binderSource(located, lib, obj);
       if (!located.sources.isEmpty()) return;
@@ -221,11 +238,10 @@ public class SourceLocator {
   }
 
   /* One text column per row; null when the catalog view is not there (older releases) */
-  private List<String> list(String sql, String a, String b) {
+  private List<String> list(String sql, String... params) {
     List<String> rows = new ArrayList<String>();
     try (PreparedStatement stmt = connection.prepareStatement(sql)) {
-      stmt.setString(1, a);
-      stmt.setString(2, b);
+      for (int i = 0; i < params.length; i++) stmt.setString(i + 1, params[i]);
       try (ResultSet rs = stmt.executeQuery()) {
         while (rs.next()) rows.add(rs.getString(1));
       }
@@ -352,31 +368,44 @@ public class SourceLocator {
   static List<String[]> copyDirectives(List<String> lines, String ownFile) {
     List<String[]> copies = new ArrayList<String[]>();
     for (String line : lines) {
-      if (line.trim().startsWith("//") || (line.length() > 6 && line.charAt(6) == '*')) continue;
-      Matcher rpg = RPG_COPY.matcher(line);
-      Matcher sql = SQL_INCLUDE.matcher(line);
-      String operand;
-      String defaultFile;
-      if (rpg.find()) {
-        operand = rpg.group(1);
-        defaultFile = "QRPGLESRC";
-      } else if (sql.find()) {
-        operand = sql.group(1);
-        defaultFile = ownFile;  // INCFILE(*SRCFILE)
-      } else {
-        continue;
+      int len = line.length();
+      if (len == 0) continue;
+      if (len > 6 && line.charAt(6) == '*') continue;
+      int first = 0;
+      while (first < len && line.charAt(first) <= ' ') first++;
+      if (first + 1 < len && line.charAt(first) == '/' && line.charAt(first + 1) == '/') continue;
+      boolean hasSlash = line.indexOf('/') >= 0;
+      String operand = null;
+      String defaultFile = null;
+      if (hasSlash) {
+        Matcher rpg = RPG_COPY.matcher(line);
+        if (rpg.find()) {
+          operand = rpg.group(1);
+          defaultFile = "QRPGLESRC";
+        }
+      }
+      if (operand == null) {
+        Matcher sql = SQL_INCLUDE.matcher(line);
+        if (sql.find()) {
+          operand = sql.group(1);
+          defaultFile = ownFile;  // INCFILE(*SRCFILE)
+        } else {
+          continue;
+        }
       }
       operand = operand.replace("'", "").replace("\"", "").toUpperCase();
       if (operand.contains(".") || operand.startsWith("/")) continue;  // stream file
       String library = null;
       String file = defaultFile;
       String member = operand;
-      if (operand.contains(",")) {
-        file = operand.substring(0, operand.indexOf(','));
-        member = operand.substring(operand.indexOf(',') + 1);
-        if (file.contains("/")) {
-          library = file.substring(0, file.indexOf('/'));
-          file = file.substring(file.indexOf('/') + 1);
+      int comma = operand.indexOf(',');
+      if (comma >= 0) {
+        file = operand.substring(0, comma);
+        member = operand.substring(comma + 1);
+        int slash = file.indexOf('/');
+        if (slash >= 0) {
+          library = file.substring(0, slash);
+          file = file.substring(slash + 1);
         }
       }
       copies.add(new String[] { library, file, member });
@@ -387,36 +416,47 @@ public class SourceLocator {
   /* Explicit library, else the including source's library, else the first library-list library that has it */
   private SourceRef resolveCopy(String library, String file, String member, String sourceLibrary) throws SQLException {
     String found = null;
+    String foundSourceType = "";
     int best = Integer.MAX_VALUE;
+    String preferred = library != null ? library : sourceLibrary;
     try (PreparedStatement stmt = connection.prepareStatement(
-        "SELECT TRIM(P.SYSTEM_TABLE_SCHEMA), COALESCE(L.ORDINAL_POSITION, 0) FROM QSYS2.SYSPARTITIONSTAT P " +
+        "SELECT TRIM(P.SYSTEM_TABLE_SCHEMA), COALESCE(L.ORDINAL_POSITION, 0), COALESCE(TRIM(P.SOURCE_TYPE), '') " +
+        "FROM QSYS2.SYSPARTITIONSTAT P " +
         "LEFT JOIN QSYS2.LIBRARY_LIST_INFO L ON L.SYSTEM_SCHEMA_NAME = P.SYSTEM_TABLE_SCHEMA " +
         "WHERE P.SYSTEM_TABLE_NAME = ? AND P.SYSTEM_TABLE_MEMBER = ? AND (P.SYSTEM_TABLE_SCHEMA = ? OR " +
         "P.SYSTEM_TABLE_SCHEMA IN (SELECT SYSTEM_SCHEMA_NAME FROM QSYS2.LIBRARY_LIST_INFO))")) {
       stmt.setString(1, file);
       stmt.setString(2, member);
-      stmt.setString(3, library != null ? library : sourceLibrary);
+      stmt.setString(3, preferred);
       try (ResultSet rs = stmt.executeQuery()) {
         while (rs.next()) {
           String lib = rs.getString(1);
-          int rank = lib.equals(library != null ? library : sourceLibrary) ? -1 : library != null ? Integer.MAX_VALUE : rs.getInt(2);
+          int rank = lib.equals(preferred) ? -1 : library != null ? Integer.MAX_VALUE : rs.getInt(2);
           if (rank < best) {
             best = rank;
             found = lib;
+            foundSourceType = rs.getString(3);
           }
         }
       }
     }
+    SourceRef ref = new SourceRef();
+    ref.sourceFile = file;
+    ref.member = member;
     if (found == null) {
-      SourceRef ref = new SourceRef();
       ref.library = library != null ? library : "*LIBL";
-      ref.sourceFile = file;
-      ref.member = member;
       ref.status = MISSING;
       ref.note = "Copy member not found in " + (library != null ? library : "the source library or the library list");
       return ref;
     }
-    SourceRef ref = member(found, file, member, null);
+    ref.library = found;
+    if (TEMPORARY.equals(found)) {
+      ref.status = MISSING;
+      ref.note = "it was in the QTEMP of the job that built the object";
+    } else {
+      ref.sourceType = foundSourceType;
+      ref.status = "ok";
+    }
     ref.built = null;  // named as a copybook on import
     return ref;
   }

@@ -3,11 +3,12 @@ package com.github.kraudy.compiler;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
-
-import com.github.kraudy.compiler.CompilationPattern.ParamCmd;
+import java.util.Set;
 
 
 /*
@@ -75,94 +76,164 @@ public class CompilationPattern {
 
   }
 
-  public enum CompCmd implements Command { 
-    CRTRPGMOD, CRTSQLRPGI, CRTBNDRPG, CRTRPGPGM, CRTCLMOD, CRTBNDCL, CRTCLPGM, RUNSQLSTM, 
-    CRTSRVPGM, CRTDSPF, CRTLF, CRTPRTF, CRTMNU, CRTQMQRY, CRTPF, CRTCMD,
-    CRTBNDDIR, CRTDTAARA, CRTDTAQ, CRTMSGF,
-    CRTCMOD, CRTBNDC
-    ;
+  public enum CompCmd implements Command {
+    CRTRPGMOD  (ParamCmd.MODULE, true,  true,  ValCmd.EVENTF, true),
+    CRTSQLRPGI (ParamCmd.OBJ,    true,  true,  ValCmd.EVENTF, true),
+    CRTBNDRPG  (ParamCmd.PGM,    true,  true,  ValCmd.EVENTF, true),
+    CRTRPGPGM  (ParamCmd.PGM,    true,  true,  ValCmd.LSTDBG, true),
+    CRTCLMOD   (ParamCmd.MODULE, true,  true,  ValCmd.EVENTF, true),
+    CRTBNDCL   (ParamCmd.PGM,    true,  true,  ValCmd.EVENTF, true),
+    CRTCLPGM   (ParamCmd.PGM,    true,  true,  ValCmd.LSTDBG, true),
+    RUNSQLSTM  (null,            true,  false, ValCmd.LIST,   true),
+    CRTSRVPGM  (ParamCmd.SRVPGM, true,  true,  ValCmd.EVENTF, true),
+    CRTDSPF    (ParamCmd.FILE,   true,  true,  ValCmd.EVENTF, true),
+    CRTLF      (ParamCmd.FILE,   true,  false, ValCmd.EVENTF, true),
+    CRTPRTF    (ParamCmd.FILE,   false, true,  null,          true),
+    CRTMNU     (null,            false, false, null,          true),
+    CRTQMQRY   (null,            false, false, null,          true),
+    CRTPF      (ParamCmd.FILE,   true,  false, ValCmd.EVENTF, true),
+    CRTCMD     (ParamCmd.CMD,    true,  false, null,          true),
+    CRTBNDDIR  (ParamCmd.BNDDIR, false, false, null,          false),
+    CRTDTAARA  (ParamCmd.DTAARA, false, false, null,          false),
+    CRTDTAQ    (ParamCmd.DTAQ,   false, false, null,          false),
+    CRTMSGF    (ParamCmd.MSGF,   false, false, null,          false),
+    CRTCMOD    (ParamCmd.MODULE, true,  true,  ValCmd.EVENTF, true),
+    CRTBNDC    (ParamCmd.PGM,    true,  true,  ValCmd.EVENTF, true);
+
+    final ParamCmd identityParam;
+    final boolean takesSourceMember;
+    final boolean defaultReplace;
+    final ValCmd defaultOption;
+    final boolean writesEventFile;
+
+    CompCmd(ParamCmd identityParam, boolean takesSourceMember, boolean defaultReplace,
+        ValCmd defaultOption, boolean writesEventFile) {
+      this.identityParam = identityParam;
+      this.takesSourceMember = takesSourceMember;
+      this.defaultReplace = defaultReplace;
+      this.defaultOption = defaultOption;
+      this.writesEventFile = writesEventFile;
+    }
+
+    public boolean isIdentityParam(ParamCmd param) {
+      return param != null && (param == identityParam || (this == CRTSRVPGM && param == ParamCmd.MODULE));
+    }
 
     public static CompCmd fromString(String value) {
       try {
-        return CompCmd.valueOf(value.toUpperCase().trim());
+        return CompCmd.valueOf(value.toUpperCase(Locale.ROOT).trim());
       } catch (IllegalArgumentException e) {
         throw new IllegalArgumentException("Could not get compilation command from string: '" + value + "'");
       }
     }
   }
 
-  public static final  List<SourceType> IleSources = Arrays.asList(
-    SourceType.RPG, SourceType.CLP, SourceType.DDS
-  );
+  public enum SourceType {
+    RPG      (DftSrc.QRPGSRC,    true),
+    RPGLE    (DftSrc.QRPGLESRC,  false),
+    SQLRPGLE (DftSrc.QSQLRPGSRC, false),
+    CLP      (DftSrc.QCLSRC,     true),
+    CLLE     (DftSrc.QCLSRC,     false),
+    SQL      (DftSrc.QSQLSRC,    false),
+    BND      (DftSrc.QSRVSRC,    false),
+    DDS      (null,              true),
+    C        (DftSrc.QCSRC,      false),
+    CMD      (DftSrc.QCMDSRC,    false),
+    MNU      (null,              false),
+    QMQRY    (null,              false),
+    BNDDIR   (DftSrc.QBNDSRC,    false),
+    DTAARA   (DftSrc.QDTAARA,    false),
+    DTAQ     (DftSrc.QDTAQSRC,   false),
+    MSGF     (DftSrc.QMSGFSRC,   false);
 
-  public enum SourceType { 
-    RPG, RPGLE, SQLRPGLE, CLP, CLLE, SQL, BND, DDS, C,
-    CMD, MNU, QMQRY, BNDDIR, DTAARA, DTAQ, MSGF
-    ;
+    private static final Map<String, SourceType> BY_NAME = new HashMap<String, SourceType>();
+    static {
+      for (SourceType s : values()) BY_NAME.put(s.name(), s);
+    }
+
+    final DftSrc defaultSrc;
+    final boolean opm;
+
+    SourceType(DftSrc defaultSrc, boolean opm) {
+      this.defaultSrc = defaultSrc;
+      this.opm = opm;
+    }
+
+    public static SourceType tryParse(String value) {
+      if (value == null) return null;
+      return BY_NAME.get(value.trim().toUpperCase(Locale.ROOT));
+    }
 
     public static SourceType fromString(String value) {
-      try {
-        return SourceType.valueOf(value.toUpperCase().trim());
-      } catch (IllegalArgumentException e) {
+      SourceType s = tryParse(value);
+      if (s == null) {
         throw new IllegalArgumentException("Could not get source type from object attribute '" + value + "'");
       }
-    } 
+      return s;
+    }
 
     /* Returns default source phisical file based on source type and object type */
-    public static String defaultSourcePf (SourceType sourceType, ObjectType objectType){
-      switch (sourceType){
-        case RPG:
-          return DftSrc.QRPGSRC.name();
-        case RPGLE:
-          return DftSrc.QRPGLESRC.name();
-        case SQLRPGLE:
-          return DftSrc.QSQLRPGSRC.name();
-        case BND:
-          return DftSrc.QSRVSRC.name(); 
-        case CLP:
-        case CLLE:
-          return DftSrc.QCLSRC.name();
-        case C:
-          return DftSrc.QCSRC.name();
-        case CMD:
-          return DftSrc.QCMDSRC.name();
-        case BNDDIR:
-          return DftSrc.QBNDSRC.name();
-        case DTAARA:
-          return DftSrc.QDTAARA.name();
-        case DTAQ:
-          return DftSrc.QDTAQSRC.name();
-        case MSGF:
-          return DftSrc.QMSGFSRC.name();
-        case DDS:
-          switch (objectType) {
-            case DSPF:
-              return DftSrc.QDSPFSRC.name();
-            case PF:
-              return DftSrc.QPFSRC.name();
-            case LF:
-              return DftSrc.QLFSRC.name();
-            case PRTF:
-              return  DftSrc.QPRTFSRC.name();
-          }
-          
-        case SQL:
-          return DftSrc.QSQLSRC.name();
-        default:
-          throw new IllegalArgumentException("Could not get default sourcePf for '" + sourceType + "'");
+    public static String defaultSourcePf(SourceType sourceType, ObjectType objectType) {
+      if (sourceType == DDS) {
+        if (objectType != null && objectType.defaultDdsSrc != null) return objectType.defaultDdsSrc.name();
+        return DftSrc.QSQLSRC.name();
       }
+      if (sourceType != null && sourceType.defaultSrc != null) return sourceType.defaultSrc.name();
+      throw new IllegalArgumentException("Could not get default sourcePf for '" + sourceType + "'");
     }
   }
 
   /* Compiled objects types */
-  public enum ObjectType { 
-    PGM, SRVPGM, MODULE, TABLE, LF, INDEX, VIEW, ALIAS, PROCEDURE, FUNCTION, TRIGGER, SEQUENCE, PF, DSPF, PRTF,
-    CMD, MNU, QMQRY, DTAARA, DTAQ, BNDDIR, MSGF,
-    ;
-    public String toParam(){
+  public enum ObjectType {
+    PGM       (false, null,          null,   null),
+    SRVPGM    (false, null,          null,   null),
+    MODULE    (false, null,          null,   null),
+    TABLE     (true,  "FILE",        "FILE", null),
+    LF        (true,  "FILE",        "FILE", DftSrc.QLFSRC),
+    INDEX     (false, null,          null,   null),
+    VIEW      (true,  "FILE",        "FILE", null),
+    ALIAS     (false, null,          null,   null),
+    PROCEDURE (false, "PGM",         null,   null),
+    FUNCTION  (false, null,          null,   null),
+    TRIGGER   (false, null,          null,   null),
+    SEQUENCE  (false, "DTAARA",      null,   null),
+    PF        (true,  "FILE",        "FILE", DftSrc.QPFSRC),
+    DSPF      (true,  "FILE",        "FILE", DftSrc.QDSPFSRC),
+    PRTF      (true,  "FILE",        "FILE", DftSrc.QPRTFSRC),
+    CMD       (false, null,          null,   null),
+    MNU       (false, null,          null,   null),
+    QMQRY     (false, null,          null,   null),
+    DTAARA    (false, null,          null,   null),
+    DTAQ      (false, null,          null,   null),
+    BNDDIR    (false, null,          null,   null),
+    MSGF      (false, null,          null,   null);
+
+    private static final Map<String, ObjectType> BY_NAME = new HashMap<String, ObjectType>();
+    static {
+      for (ObjectType o : values()) BY_NAME.put(o.name(), o);
+    }
+
+    final boolean file;
+    final String objectTypeValue;
+    final String objectTypeName;
+    final DftSrc defaultDdsSrc;
+
+    ObjectType(boolean file, String objectTypeValue, String objectTypeName, DftSrc defaultDdsSrc) {
+      this.file = file;
+      this.objectTypeValue = objectTypeValue != null ? objectTypeValue : "*" + name();
+      this.objectTypeName = objectTypeName != null ? objectTypeName : name();
+      this.defaultDdsSrc = defaultDdsSrc;
+    }
+
+    public static ObjectType tryParse(String value) {
+      if (value == null) return null;
+      return BY_NAME.get(value.trim().toUpperCase(Locale.ROOT));
+    }
+
+    public String toParam() {
       return "*" + this.name();
     }
-  } 
+  }
 
   /* Default source files */
   public enum DftSrc { 
@@ -264,13 +335,23 @@ public class CompilationPattern {
 
     ;
 
+    private static final Map<String, ParamCmd> BY_NAME = new HashMap<String, ParamCmd>();
+    static {
+      for (ParamCmd p : values()) BY_NAME.put(p.name(), p);
+    }
+
+    public static ParamCmd tryParse(String value) {
+      if (value == null) return null;
+      return BY_NAME.get(value.trim().toUpperCase(Locale.ROOT));
+    }
+
     /* Convert string to param enum */
     public static ParamCmd fromString(String value) {
-      try {
-        return ParamCmd.valueOf(value.toUpperCase().trim());
-      } catch (IllegalArgumentException e) {
+      ParamCmd p = tryParse(value);
+      if (p == null) {
         throw new IllegalArgumentException("Could not get compilation command param from string: '" + value + "'");
       }
+      return p;
     }
 
     /* Convert param enum to string */
@@ -360,12 +441,25 @@ public class CompilationPattern {
     NOOPTIMIZE,
     ; 
 
+    private static final Map<String, ValCmd> BY_NAME = new HashMap<String, ValCmd>();
+    static {
+      for (ValCmd v : values()) BY_NAME.put(v.name(), v);
+    }
+
+    public static ValCmd tryParse(String value) {
+      if (value == null) return null;
+      String s = value.trim();
+      if (s.isEmpty()) return null;
+      if (s.indexOf('*') >= 0) s = s.replace("*", "");
+      return BY_NAME.get(s.toUpperCase(Locale.ROOT));
+    }
+
     public static ValCmd fromString(String value) {
-      try {
-          return ValCmd.valueOf(value.toUpperCase().trim().replace("*", "")); // Remove the leading "*" and convert to enum
-      } catch (IllegalArgumentException e) {
-          throw new IllegalArgumentException("Could not convert '" + value + "' to ValCmd. Unknown value: '" + value + "'");
+      ValCmd v = tryParse(value);
+      if (v == null) {
+        throw new IllegalArgumentException("Could not convert '" + value + "' to ValCmd. Unknown value: '" + value + "'");
       }
+      return v;
     }
 
     @Override
@@ -1438,6 +1532,7 @@ public class CompilationPattern {
   );
 
   public static final Map<Command, List<ParamCmd>> commandToPatternMap = new HashMap<>();
+  private static final Map<Command, Set<ParamCmd>> commandToParamSetMap = new HashMap<Command, Set<ParamCmd>>();
 
   static {
     /* Libraries */
@@ -1505,21 +1600,77 @@ public class CompilationPattern {
     commandToPatternMap.put(CompCmd.CRTDTAQ, CrtDtaQ_Pattern);
     /* MSGF */
     commandToPatternMap.put(CompCmd.CRTMSGF, CrtMsgF_Pattern);
+
+    for (Map.Entry<Command, List<ParamCmd>> entry : commandToPatternMap.entrySet()) {
+      List<ParamCmd> list = entry.getValue();
+      commandToParamSetMap.put(entry.getKey(),
+          list.isEmpty() ? EnumSet.noneOf(ParamCmd.class) : EnumSet.copyOf(list));
+    }
   }
 
-  /* Return compilation command */
-  public static CompCmd getCompilationCommand(SourceType sourceType, ObjectType objectType){
-    return typeToCmdMap.get(sourceType).get(objectType);
+  static final EnumMap<CompCmd, EnumMap<ParamCmd, EnumSet<ValCmd>>> ALLOWED_PARAM_VALUES =
+      new EnumMap<CompCmd, EnumMap<ParamCmd, EnumSet<ValCmd>>>(CompCmd.class);
+
+  static {
+    putAllowed(CompCmd.CRTRPGPGM, ParamCmd.OPTION, EnumSet.of(
+        ValCmd.SOURCE, ValCmd.NOSOURCE, ValCmd.SRC, ValCmd.NOSRC, ValCmd.XREF, ValCmd.NOXREF,
+        ValCmd.GEN, ValCmd.NOGEN, ValCmd.DUMP, ValCmd.NODUMP, ValCmd.SECLVL, ValCmd.NOSECLVL,
+        ValCmd.SRCDBG, ValCmd.NOSRCDBG, ValCmd.LSTDBG, ValCmd.NOLSTDBG));
+    putAllowed(CompCmd.CRTCLPGM, ParamCmd.OPTION, EnumSet.of(
+        ValCmd.SOURCE, ValCmd.NOSOURCE, ValCmd.SRC, ValCmd.NOSRC, ValCmd.XREF, ValCmd.NOXREF,
+        ValCmd.GEN, ValCmd.NOGEN, ValCmd.SECLVL, ValCmd.NOSECLVL, ValCmd.SRCDBG, ValCmd.NOSRCDBG,
+        ValCmd.LSTDBG, ValCmd.NOLSTDBG, ValCmd.DOSLTLVL, ValCmd.NODOSLTLVL));
+    putAllowed(CompCmd.RUNSQLSTM, ParamCmd.OPTION, EnumSet.of(
+        ValCmd.LIST, ValCmd.NOSRC, ValCmd.ERRLIST, ValCmd.NOLIST));
+    putAllowed(CompCmd.RUNSQLSTM, ParamCmd.DBGVIEW, EnumSet.of(
+        ValCmd.NONE, ValCmd.SOURCE, ValCmd.STMT, ValCmd.LIST));
+    putAllowed(CompCmd.CRTSQLRPGI, ParamCmd.OPTION, EnumSet.of(
+        ValCmd.XREF, ValCmd.NOXREF, ValCmd.GEN, ValCmd.NOGEN, ValCmd.COMMA, ValCmd.PERIOD, ValCmd.JOB,
+        ValCmd.SYSVAL, ValCmd.SECLVL, ValCmd.NOSECLVL, ValCmd.SEQSRC, ValCmd.NOSEQSRC, ValCmd.EVENTF,
+        ValCmd.NOEVENTF, ValCmd.CVTDT, ValCmd.NOCVTDT, ValCmd.SQL, ValCmd.SYS, ValCmd.OPTLOB,
+        ValCmd.NOOPTLOB, ValCmd.NOEXTIND, ValCmd.EXTIND, ValCmd.SYSTIME, ValCmd.NOSYSTIME));
+    putAllowed(CompCmd.CRTSQLRPGI, ParamCmd.DBGVIEW, EnumSet.of(
+        ValCmd.NONE, ValCmd.SOURCE, ValCmd.STMT, ValCmd.LIST));
+    putAllowed(CompCmd.CRTBNDCL, ParamCmd.OPTIMIZE, EnumSet.of(
+        ValCmd.NONE, ValCmd.BASIC, ValCmd.FULL));
+  }
+
+  private static void putAllowed(CompCmd cmd, ParamCmd param, EnumSet<ValCmd> values) {
+    EnumMap<ParamCmd, EnumSet<ValCmd>> byParam = ALLOWED_PARAM_VALUES.get(cmd);
+    if (byParam == null) {
+      byParam = new EnumMap<ParamCmd, EnumSet<ValCmd>>(ParamCmd.class);
+      ALLOWED_PARAM_VALUES.put(cmd, byParam);
+    }
+    byParam.put(param, values);
+  }
+
+  /* Return compilation command (null if combination is invalid) */
+  public static CompCmd getCompilationCommand(SourceType sourceType, ObjectType objectType) {
+    if (sourceType == null || objectType == null) return null;
+    Map<ObjectType, CompCmd> byObj = typeToCmdMap.get(sourceType);
+    return byObj == null ? null : byObj.get(objectType);
+  }
+
+  public static Set<ObjectType> validObjectTypes(SourceType sourceType) {
+    if (sourceType == null) return Collections.emptySet();
+    Map<ObjectType, CompCmd> byObj = typeToCmdMap.get(sourceType);
+    return byObj == null ? Collections.<ObjectType>emptySet() : Collections.unmodifiableSet(byObj.keySet());
   }
 
   /* Return command pattern */
-  public static List<ParamCmd> getCommandPattern(Command cmd){
-    return commandToPatternMap.getOrDefault(cmd, Collections.emptyList());
+  public static List<ParamCmd> getCommandPattern(Command cmd) {
+    return commandToPatternMap.getOrDefault(cmd, Collections.<ParamCmd>emptyList());
+  }
+
+  /* O(1) membership test for command patterns */
+  public static boolean hasParam(Command cmd, ParamCmd param) {
+    Set<ParamCmd> set = commandToParamSetMap.get(cmd);
+    return set != null && set.contains(param);
   }
 
   /* Return if source is opm */
-  public static boolean isOpm(SourceType sourceType){
-    return IleSources.contains(sourceType);
+  public static boolean isOpm(SourceType sourceType) {
+    return sourceType != null && sourceType.opm;
   }
 
 }

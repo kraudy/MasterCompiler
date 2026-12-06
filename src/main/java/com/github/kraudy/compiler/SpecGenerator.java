@@ -86,9 +86,9 @@ public class SpecGenerator {
     }
 
     BuildSpec spec = new BuildSpec();
-    String baseDir = new java.io.File(root).getAbsolutePath();
     // Prefer absolute path when local; keep original when IFS-only
     java.io.File local = new java.io.File(root);
+    String baseDir;
     if (local.isDirectory()) {
       baseDir = local.getAbsolutePath();
     } else {
@@ -100,14 +100,20 @@ public class SpecGenerator {
     spec.setBaseDirectory(baseDir);
 
     int added = 0;
-    java.util.Map<TargetKey, String> moduleTexts = new java.util.LinkedHashMap<TargetKey, String>();  // module sources read here
-    java.util.Set<String> boundSymbols = new java.util.HashSet<String>();                            // EXPORT SYMBOL of the binder sources
+    java.util.Map<TargetKey, String> moduleTexts = serviceProgramsFromExports
+        ? new java.util.LinkedHashMap<TargetKey, String>() : null;
+    java.util.Set<String> boundSymbols = serviceProgramsFromExports
+        ? new java.util.HashSet<String>() : null;
+    java.util.Map<String, String> localSourceCache = new java.util.concurrent.ConcurrentHashMap<String, String>();
     java.util.Map<String, String> objects = new java.util.HashMap<String, String>();  // LIB.NAME.TYPE -> file
     for (CandidateSource candidate : candidates) {
-      Optional<ParsedName> parsed = SourceNaming.parseFileName(candidate.fileName);
-      if (!parsed.isPresent()) continue;
+      ParsedName name = candidate.parsed;
+      if (name == null) {
+        Optional<ParsedName> parsed = SourceNaming.parseFileName(candidate.fileName);
+        if (!parsed.isPresent()) continue;
+        name = parsed.get();
+      }
 
-      ParsedName name = parsed.get();
       String keyStr = name.toTargetKey(library);
       TargetKey key;
       try {
@@ -133,12 +139,15 @@ public class SpecGenerator {
 
       String text = readLocal(candidate);
       if (text != null) {
+        localSourceCache.put(Utilities.resolveFullPath(baseDir, candidate.relativePath), text);
         for (String warning : SourceLint.check(candidate.relativePath, key.getObjectTypeEnum(), name.sourceType, text)) {
           logger.warn(warning);
           spec.warnings.add(warning);
         }
-        if (key.isModule()) moduleTexts.put(key, text);
-        if (name.sourceType == SourceType.BND) boundSymbols.addAll(SourceLint.binderSymbols(text));
+        if (serviceProgramsFromExports) {
+          if (key.isModule()) moduleTexts.put(key, text);
+          if (name.sourceType == SourceType.BND) boundSymbols.addAll(SourceLint.binderSymbols(text));
+        }
       }
 
       BuildSpec.TargetSpec targetSpec = new BuildSpec.TargetSpec();
@@ -187,7 +196,7 @@ public class SpecGenerator {
     notTargets = notTargetsLine(notCompiled(scanner.notTargets(), spec));
     if (notTargets != null) {
       spec.warnings.add(notTargets);
-      if (logged.add(notTargets)) logger.warn(notTargets);
+      if (markLogged(notTargets)) logger.warn(notTargets);
     }
 
     /* After the overlay: its MODULE lists count as service programs that already take a module */
@@ -196,9 +205,10 @@ public class SpecGenerator {
     spec.setTargetsList(spec.targets.keySet());
     logger.info("Discovered {} targets under {}", added, root);
 
-    // Dependency graph + srvpgm MODULE inference + CMD PGM deps from params
+    // Dependency graph + srvpgm MODULE inference + CMD PGM deps from params (reusing cached local reads)
     DependencyAwareness depAwareness = new DependencyAwareness(system, debug, verbose);
-    depAwareness.detectDependencies(spec);
+    depAwareness.detectDependencies(spec, localSourceCache);
+    localSourceCache.clear();
 
     // Topo sort into compile-safe order
     BuildTopoSort topo = new BuildTopoSort(debug, verbose);
@@ -218,19 +228,31 @@ public class SpecGenerator {
   }
 
   /* Lines already logged by this process (objects with two sources, files that are not targets): the spec is scanned
-     again on every MCP call */
+     again on every MCP call; bounded so long-running MCP servers do not retain unbounded entries */
+  private static final int MAX_LOGGED = 1024;
   private static final Set<String> logged = ConcurrentHashMap.newKeySet();
   static final int NOT_TARGETS_SHOWN = 10;
 
+  private static boolean markLogged(String line) {
+    if (logged.size() >= MAX_LOGGED) logged.clear();
+    return logged.add(line);
+  }
+
   /* The files no target of the spec compiles (its SRCSTMF names them: relative to the scan root, or the root's path) */
   static Map<String, String> notCompiled(Map<String, String> notTargets, BuildSpec spec) {
-    Map<String, String> left = new LinkedHashMap<String, String>(notTargets);
+    if (notTargets.isEmpty()) return new LinkedHashMap<String, String>();
+    String root = String.valueOf(spec.getBaseDirectory()).replace('\\', '/') + "/";
+    Set<String> compiled = new java.util.HashSet<String>(spec.targets.size() * 2);
     for (BuildSpec.TargetSpec target : spec.targets.values()) {
       String stmf = target.params.get(ParamCmd.SRCSTMF);
       if (stmf == null) continue;
       String path = stmf.replace('\\', '/');
-      String root = String.valueOf(spec.getBaseDirectory()).replace('\\', '/') + "/";
-      left.keySet().removeIf(file -> path.equals(file) || path.equals(root + file));
+      compiled.add(path);
+      if (path.startsWith(root)) compiled.add(path.substring(root.length()));
+    }
+    Map<String, String> left = new LinkedHashMap<String, String>();
+    for (Map.Entry<String, String> e : notTargets.entrySet()) {
+      if (!compiled.contains(e.getKey())) left.put(e.getKey(), e.getValue());
     }
     return left;
   }
@@ -252,7 +274,7 @@ public class SpecGenerator {
   static String logDuplicates(BuildSpec spec) {
     java.util.List<String> fresh = new java.util.ArrayList<String>();
     for (java.util.Map.Entry<String, java.util.List<String>> e : spec.duplicateSources.entrySet()) {
-      if (logged.add(e.getKey() + " " + e.getValue())) fresh.add(e.getKey().replace(".", " *") + " (" + String.join(", ", e.getValue()) + ")");
+      if (markLogged(e.getKey() + " " + e.getValue())) fresh.add(e.getKey().replace(".", " *") + " (" + String.join(", ", e.getValue()) + ")");
     }
     if (fresh.isEmpty()) return null;
     String line = fresh.size() + (fresh.size() == 1 ? " object has" : " objects have") + " more than one source, the one built "
@@ -283,7 +305,10 @@ public class SpecGenerator {
     for (java.util.Map.Entry<TargetKey, BuildSpec.TargetSpec> entry : spec.targets.entrySet()) {
       String modules = entry.getKey().isServiceProgram() ? entry.getValue().params.get(ParamCmd.MODULE) : null;
       if (modules == null) continue;
-      for (String module : modules.trim().split("\\s+")) listed.add(module.replaceAll("^.*/", "").toUpperCase());
+      for (String module : Utilities.WHITESPACE.split(modules.trim())) {
+        int slash = module.lastIndexOf('/');
+        listed.add((slash >= 0 ? module.substring(slash + 1) : module).toUpperCase());
+      }
     }
     int added = 0;
     for (java.util.Map.Entry<TargetKey, String> module : moduleTexts.entrySet()) {
@@ -438,12 +463,6 @@ public class SpecGenerator {
 
   /** Match by TargetKey equality (library/object/type/source, case-insensitive). */
   private static TargetKey findScannedKey(BuildSpec scanned, TargetKey baseKey) {
-    if (scanned.targets.containsKey(baseKey)) {
-      return baseKey;
-    }
-    for (TargetKey k : scanned.targets.keySet()) {
-      if (k.equals(baseKey)) return k;
-    }
-    return null;
+    return scanned.targets.containsKey(baseKey) ? baseKey : null;
   }
 }
